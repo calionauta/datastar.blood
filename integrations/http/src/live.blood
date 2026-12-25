@@ -1,0 +1,90 @@
+/// Attaches `datastar.SseEvent` to the `http` package's SSE hub: one place that maps a
+/// Datastar patch to an `http.SseFrame` and fans it out to subscribing connections.
+namespace bloodstream.http
+
+/// Convert a Datastar server event into the frame carried by `http.SseHub`.
+/// `http.SseFrame` has no retry field, so a non-zero `retry_ms` is refused instead of dropped.
+pub fn frame(ev: datastar.SseEvent) -> http.SseFrame fails { datastar.DatastarError } {
+    if ev.retry_ms != 0i64 {
+        fail datastar.DatastarError {
+            kind: .InvalidAttribute,
+            code: "RETRY_UNSUPPORTED",
+            message: "http.SseFrame cannot carry Datastar retry_ms (${ev.retry_ms})",
+            fix: "Send retry_ms: 0 on the wire, or keep the reconnect delay in the page",
+        }
+    }
+    http.SseFrame {
+        event: header_line(ev.event.clone()),
+        id: header_line(ev.id.clone()),
+        data: body_lines(ev.data.clone()),
+    }
+}
+
+priv fn header_line(text: str) -> str {
+    text.replace("\r", "").replace("\n", "").replace("\0", "")
+}
+
+priv fn body_lines(text: str) -> str {
+    text.replace("\r\n", "\n").replace("\r", "\n")
+}
+
+/// Publish one Datastar event to every connection subscribed to `topic`.
+pub fn publish(topic: str, ev: datastar.SseEvent) -> u64 needs { http.SseHub } fails { datastar.DatastarError } {
+    http.SseHub.publish(topic, frame(ev)?)
+}
+
+/// Validate `signals_json` as a JSON object, encode a `datastar-patch-signals` event and publish it.
+pub fn publish_signals(
+    topic: str,
+    signals_json: str,
+    opts: datastar.PatchSignalsOptions,
+) -> u64 needs { http.SseHub } fails { datastar.DatastarError } {
+    let w: datastar.SseWriter = datastar.SseWriter.new()
+    w.try_patch_signals(signals_json, opts)?
+    let ev: datastar.SseEvent = w.into_events()[0].clone()
+    publish(topic, ev)?
+}
+
+/// `publish_signals` for any `@derive(std.Json)` value.
+pub fn publish_typed<T: std.Json>(
+    topic: str,
+    value: T,
+    opts: datastar.PatchSignalsOptions,
+) -> u64 needs { http.SseHub } fails { datastar.DatastarError } {
+    publish_signals(topic, std.json.encode(value), opts)?
+}
+
+/// Subscribe `conn` to every topic. On rejection, rolls back only the topics this call added.
+pub fn join(conn: http.ConnId, topics: Vec<str>) -> bool needs { http.SseHub } {
+    let joined: Vec<str> = Vec.with_capacity(topics.len())
+    for t in topics {
+        if !http.SseHub.subscribe(conn, t.clone()) {
+            for prev in joined { http.SseHub.unsubscribe(conn, prev) }
+            return false
+        }
+        joined.push(t.clone())
+    }
+    true
+}
+
+/// Queue a single event only for `conn` (e.g. the initial signal snapshot on connect).
+pub fn send(conn: http.ConnId, ev: datastar.SseEvent) -> bool needs { http.SseHub } fails { datastar.DatastarError } {
+    http.SseHub.push_to(conn, frame(ev)?)
+}
+
+/// Join `topics` and send the initial snapshot; returns false if the hub rejects either step.
+pub fn join_with<T: std.Json>(
+    conn: http.ConnId,
+    topics: Vec<str>,
+    initial: T,
+    opts: datastar.PatchSignalsOptions,
+) -> bool needs { http.SseHub } fails { datastar.DatastarError } {
+    if !join(conn, topics) { return false }
+    let ev: datastar.SseEvent = datastar.patch_signals_sse_event(std.json.encode(initial), opts)
+    send(conn, ev)?
+}
+
+/// Leave every topic and drop queued frames for `conn`.
+pub fn leave(conn: http.ConnId) needs { http.SseHub } {
+    http.SseHub.unsubscribe_all(conn)
+}
