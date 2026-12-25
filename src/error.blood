@@ -1,0 +1,31 @@
+namespace datastar
+
+/// Structured error kinds returned by the Datastar SDK.
+pub enum ErrorKind {
+    InvalidJson,
+    MissingSignals,
+    InvalidMode,
+    InvalidNamespace,
+}
+
+/// Error returned when reading or validating Datastar signals and options.
+pub struct DatastarError {
+    pub kind: ErrorKind,
+    pub message: str,
+}
+
+pub fn DatastarError.invalid_json(msg: str) -> DatastarError {
+    DatastarError { kind: .InvalidJson, message: msg.clone() }
+}
+
+pub fn DatastarError.missing_signals(msg: str) -> DatastarError {
+    DatastarError { kind: .MissingSignals, message: msg.clone() }
+}
+
+pub fn DatastarError.invalid_mode(msg: str) -> DatastarError {
+    DatastarError { kind: .InvalidMode, message: msg.clone() }
+}
+
+pub fn DatastarError.invalid_namespace(msg: str) -> DatastarError {
+    DatastarError { kind: .InvalidNamespace, message: msg.clone() }
+}

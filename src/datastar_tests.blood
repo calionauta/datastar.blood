@@ -1,0 +1,222 @@
+namespace datastar.tests
+
+@derive(std.Json)
+struct SampleSignals {
+    count: i64,
+    name: str,
+    active: bool,
+}
+
+test "bundle integrity and constants" {
+    let js = datastar.datastar_js()
+    assert js.len() == 35673
+    assert js.contains("datastar-patch-elements")
+    assert js.contains("datastar-patch-signals")
+    assert js.contains("Datastar-Request")
+    assert datastar.DATASTAR_VERSION == "1.0.5"
+    assert datastar.DEFAULT_RETRY_DURATION_MS == 1000
+    assert datastar.ElementPatchMode.from_str("INNER") is .Some(.Inner)
+    assert datastar.ElementPatchMode.from_str("bogus") is .None
+    assert datastar.Namespace.from_str("SVG") is .Some(.Svg)
+    assert datastar.Namespace.from_str("mathml") is .Some(.MathMl)
+    assert datastar.Namespace.from_str("xml") is .None
+}
+
+test "adr golden: patchElements cases" {
+    // 1. patchElementsWithDefaults
+    let e1 = datastar.patch_elements_event("<div>Merge</div>", datastar.PatchElementsOptions {
+        mode: .Outer,
+        use_view_transition: false,
+    })
+    assert e1 == "event: datastar-patch-elements\ndata: elements <div>Merge</div>\n\n"
+
+    // 2. patchElementsWithoutDefaults
+    let e2 = datastar.patch_elements_event("<div>Merge</div>", datastar.PatchElementsOptions {})
+    assert e2 == "event: datastar-patch-elements\ndata: elements <div>Merge</div>\n\n"
+
+    // 3. patchElementsWithAllOptions
+    let e3 = datastar.patch_elements_event("<div>Merge</div>", datastar.PatchElementsOptions {
+        selector: "div",
+        mode: .Append,
+        use_view_transition: true,
+        event_id: "event1",
+        retry_duration_ms: 2000,
+    })
+    assert e3 == "event: datastar-patch-elements\nid: event1\nretry: 2000\ndata: selector div\ndata: mode append\ndata: useViewTransition true\ndata: elements <div>Merge</div>\n\n"
+
+    // 4. patchElementsWithMultilineElements
+    let e4 = datastar.patch_elements_event("<div>\n  <span>Merge</span>\n</div>", datastar.PatchElementsOptions {})
+    assert e4 == "event: datastar-patch-elements\ndata: elements <div>\ndata: elements   <span>Merge</span>\ndata: elements </div>\n\n"
+
+    // Extra ADR v1 options: viewTransitionSelector & SVG/MathML namespaces
+    let e5 = datastar.patch_elements_event("<circle id=\"c1\" cx=\"10\" r=\"5\"/>", datastar.PatchElementsOptions {
+        selector: "#vis",
+        mode: .Append,
+        use_view_transition: true,
+        view_transition_selector: "#main",
+        ns: .Svg,
+    })
+    assert e5 == "event: datastar-patch-elements\ndata: selector #vis\ndata: mode append\ndata: useViewTransition true\ndata: viewTransitionSelector #main\ndata: namespace svg\ndata: elements <circle id=\"c1\" cx=\"10\" r=\"5\"/>\n\n"
+    // viewTransitionSelector must be omitted when use_view_transition is false
+    let e6 = datastar.patch_elements_event("<div id=\"x\"></div>", datastar.PatchElementsOptions {
+        use_view_transition: false,
+        view_transition_selector: "#main",
+    })
+    assert !e6.contains("viewTransitionSelector")
+}
+
+test "adr golden: removeElements cases" {
+    // 5. removeElementsWithDefaults
+    let r1 = datastar.remove_elements_event("#target", datastar.SseEventOptions {})
+    assert r1 == "event: datastar-patch-elements\ndata: selector #target\ndata: mode remove\n\n"
+
+    // 6. removeElementsWithoutDefaults
+    let w2 = datastar.SseWriter.new()
+    w2.remove_element_by_id("target")
+    assert w2.finish() == "event: datastar-patch-elements\ndata: selector #target\ndata: mode remove\n\n"
+
+    // 7. removeElementsWithAllOptions
+    let r3 = datastar.patch_elements_event("", datastar.PatchElementsOptions {
+        selector: "#target",
+        mode: .Remove,
+        event_id: "event1",
+        retry_duration_ms: 2000,
+        use_view_transition: true,
+    })
+    assert r3 == "event: datastar-patch-elements\nid: event1\nretry: 2000\ndata: selector #target\ndata: mode remove\ndata: useViewTransition true\n\n"
+}
+
+test "adr golden: patchSignals and removeSignals cases" {
+    // 8. patchSignalsWithDefaults
+    let s1 = datastar.patch_signals_event("{\"one\":1,\"two\":2}", datastar.PatchSignalsOptions { only_if_missing: false })
+    assert s1 == "event: datastar-patch-signals\ndata: signals {\"one\":1,\"two\":2}\n\n"
+
+    // 9. patchSignalsWithoutDefaults
+    let s2 = datastar.patch_signals_event("{\"one\":1,\"two\":2}", datastar.PatchSignalsOptions {})
+    assert s2 == "event: datastar-patch-signals\ndata: signals {\"one\":1,\"two\":2}\n\n"
+
+    // 10. patchSignalsWithAllOptions
+    let s3 = datastar.patch_signals_event("{\"one\":1,\"two\":2}", datastar.PatchSignalsOptions {
+        only_if_missing: true,
+        event_id: "event1",
+        retry_duration_ms: 2000,
+    })
+    assert s3 == "event: datastar-patch-signals\nid: event1\nretry: 2000\ndata: onlyIfMissing true\ndata: signals {\"one\":1,\"two\":2}\n\n"
+
+    // 11. patchSignalsWithMultilineJson
+    let s4 = datastar.patch_signals_event("{\n\"one\": \"first signal\",\n\"two\":  \n\"second signal\"}", datastar.PatchSignalsOptions {})
+    assert s4 == "event: datastar-patch-signals\ndata: signals {\ndata: signals \"one\": \"first signal\",\ndata: signals \"two\":  \ndata: signals \"second signal\"}\n\n"
+
+    // 12. patchSignalsWithMultilineSignals (escaped newline inside JSON string)
+    let s5 = datastar.patch_signals_event("{\"one\":\"first\\n signal\",\"two\":\"second signal\"}", datastar.PatchSignalsOptions {})
+    assert s5 == "event: datastar-patch-signals\ndata: signals {\"one\":\"first\\n signal\",\"two\":\"second signal\"}\n\n"
+
+    // 13. removeSignalsWithDefaults
+    let w6 = datastar.SseWriter.new()
+    w6.remove_signals(["one"], datastar.SseEventOptions {})
+    assert w6.finish() == "event: datastar-patch-signals\ndata: signals {\"one\":null}\n\n"
+
+    // 14. removeSignalsWithAllOptions (nested dot path)
+    let w7 = datastar.SseWriter.new()
+    w7.remove_signals(["one", "two.alpha"], datastar.SseEventOptions {
+        event_id: "event1",
+        retry_duration_ms: 2000,
+    })
+    assert w7.finish() == "event: datastar-patch-signals\nid: event1\nretry: 2000\ndata: signals {\"one\":null,\"two\":{\"alpha\":null}}\n\n"
+
+    // Typed signal patching via std.Json
+    let w8 = datastar.SseWriter.new()
+    w8.patch_signals_typed(SampleSignals { count: 7, name: "blood", active: true }, datastar.PatchSignalsOptions {})
+    let out8 = w8.finish()
+    assert out8.contains("\"count\":7")
+    assert out8.contains("\"name\":\"blood\"")
+    assert out8.contains("\"active\":true")
+}
+
+test "adr golden: executeScript and sendTwoEvents cases" {
+    // 15. executeScriptWithDefaults
+    let x1 = datastar.execute_script_event("console.log('hello');", datastar.ExecuteScriptOptions { auto_remove: true })
+    assert x1 == "event: datastar-patch-elements\ndata: selector body\ndata: mode append\ndata: elements <script data-effect=\"el.remove()\">console.log('hello');</script>\n\n"
+
+    // 16. executeScriptWithoutDefaults
+    let x2 = datastar.execute_script_event("console.log('hello');", datastar.ExecuteScriptOptions {})
+    assert x2 == "event: datastar-patch-elements\ndata: selector body\ndata: mode append\ndata: elements <script data-effect=\"el.remove()\">console.log('hello');</script>\n\n"
+
+    // 17. executeScriptWithAllOptions
+    let x3 = datastar.execute_script_event("console.log('hello');", datastar.ExecuteScriptOptions {
+        auto_remove: false,
+        attributes: [("type", "text/javascript"), ("blocking", "false")],
+        event_id: "event1",
+        retry_duration_ms: 2000,
+    })
+    assert x3 == "event: datastar-patch-elements\nid: event1\nretry: 2000\ndata: selector body\ndata: mode append\ndata: elements <script type=\"text/javascript\" blocking=\"false\">console.log('hello');</script>\n\n"
+
+    // 18. executeScriptWithMultilineScript
+    let x4 = datastar.execute_script_event("if (true) {\n  console.log('hello');\n}", datastar.ExecuteScriptOptions {})
+    assert x4 == "event: datastar-patch-elements\ndata: selector body\ndata: mode append\ndata: elements <script data-effect=\"el.remove()\">if (true) {\ndata: elements   console.log('hello');\ndata: elements }</script>\n\n"
+
+    // 19. sendTwoEvents
+    let w = datastar.SseWriter.new()
+    w.patch_elements_outer("<div>Merge</div>")
+    w.patch_elements_outer("<div>Merge 2</div>")
+    assert w.finish() == "event: datastar-patch-elements\ndata: elements <div>Merge</div>\n\nevent: datastar-patch-elements\ndata: elements <div>Merge 2</div>\n\n"
+}
+
+test "adr golden: readSignals GET, DELETE, POST, typed decode, and errors" {
+    // 20. readSignalsFromBody (POST)
+    let p_json = datastar.read_signals_json("POST", "", "{\"count\":3,\"name\":\"neo\",\"active\":true}")?
+    assert p_json == "{\"count\":3,\"name\":\"neo\",\"active\":true}"
+
+    let decoded = datastar.read_signals<SampleSignals>("POST", "", p_json)?
+    assert decoded.count == 3
+    assert decoded.name == "neo"
+    assert decoded.active
+
+    // GET & DELETE read from URL-encoded `datastar` query parameter
+    let q_sig = datastar.read_signals<SampleSignals>("GET", "foo=bar&datastar=%7B%22count%22%3A9%2C%22name%22%3A%22get%22%2C%22active%22%3Afalse%7D", "")?
+    assert q_sig.count == 9
+    assert q_sig.name == "get"
+    assert !q_sig.active
+
+    let d_sig = datastar.read_signals_json("delete", "?datastar=%7B%22ok%22%3Atrue%7D", "")?
+    assert d_sig == "{\"ok\":true}"
+
+    // Error handling: empty & malformed JSON fail per ADR
+    let miss_res: Option<str> = try datastar.read_signals_json("GET", "", "")
+    assert miss_res is .None
+    let bad_res: Option<str> = try datastar.read_signals_json("POST", "", "{not valid json")
+    assert bad_res is .None
+
+    // Header check
+    assert datastar.is_datastar_request_header(.Some("true"))
+    assert !datastar.is_datastar_request_header(.Some("false"))
+    assert !datastar.is_datastar_request_header(.None)
+}
+
+test "sugar helpers: headers, redirect, replace_url, console, custom event, actions, csp" {
+    let sh = datastar.sse_headers()
+    assert sh.len() == 4
+    let jh = datastar.script_headers()
+    assert jh.len() == 3
+
+    let w = datastar.SseWriter.new()
+    w.redirect("/next")
+    w.replace_url("/updated?a=1")
+    w.console_log("hi")
+    w.console_error("oops")
+    w.dispatch_custom_event("db-toast", "{\"ok\":true}", datastar.DispatchCustomEventOptions { selector: "#app" })
+    let out = w.finish()
+    assert out.contains("window.location = '/next'")
+    assert out.contains("history.replaceState({}, '', '/updated?a=1')")
+    assert out.contains("console.log('hi')")
+    assert out.contains("console.error('oops')")
+    assert out.contains("new CustomEvent('db-toast'")
+    assert out.contains("querySelectorAll('#app')")
+
+    assert datastar.get_sse("/a") == "@get('/a')"
+    assert datastar.post_sse("/b") == "@post('/b')"
+    assert datastar.put_sse("/c") == "@put('/c')"
+    assert datastar.patch_sse("/d") == "@patch('/d')"
+    assert datastar.delete_sse("/e") == "@delete('/e')"
+    assert datastar.csp_nonce_attr("abc123") == "data-nonce=\"abc123\""
+}

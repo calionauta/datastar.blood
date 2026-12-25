@@ -1,0 +1,119 @@
+namespace datastar
+
+/// Pinned embedded Datastar client bundle version.
+pub const DATASTAR_VERSION: str = "1.0.5"
+
+/// Default query-parameter key and request namespace.
+pub const DATASTAR_KEY: str = "datastar"
+
+/// Header sent by Datastar backend actions (`@get`, `@post`, etc.).
+pub const DATASTAR_REQUEST_HEADER: str = "Datastar-Request"
+
+/// Default SSE reconnection delay (omitted from wire output per SDK ADR).
+pub const DEFAULT_RETRY_DURATION_MS: i64 = 1000
+
+/// Standard SSE response header values.
+pub const SSE_CONTENT_TYPE: str = "text/event-stream; charset=utf-8"
+pub const CACHE_CONTROL_NO_CACHE: str = "no-cache"
+pub const CONNECTION_KEEP_ALIVE: str = "keep-alive"
+pub const X_ACCEL_BUFFERING_NO: str = "no"
+
+/// Datastar v1 SSE event types.
+pub enum EventType {
+    PatchElements,
+    PatchSignals,
+}
+
+pub fn EventType.as_str(e: EventType) -> str {
+    match e {
+        .PatchElements => "datastar-patch-elements"
+        .PatchSignals => "datastar-patch-signals"
+    }
+}
+
+/// How elements are patched into the DOM (`datastar-patch-elements`).
+pub enum ElementPatchMode {
+    Outer,
+    Inner,
+    Replace,
+    Prepend,
+    Append,
+    Before,
+    After,
+    Remove,
+}
+
+pub fn ElementPatchMode.as_str(m: ElementPatchMode) -> str {
+    match m {
+        .Outer => "outer"
+        .Inner => "inner"
+        .Replace => "replace"
+        .Prepend => "prepend"
+        .Append => "append"
+        .Before => "before"
+        .After => "after"
+        .Remove => "remove"
+    }
+}
+
+/// ASCII lowercase conversion (zero dependencies).
+pub fn ascii_lower(s: str) -> str {
+    let raw = std.bytes.of_str(s)
+    let out = std.bytes.Bytes.new()
+    for b in raw.view_of() {
+        if b >= 'A' && b <= 'Z' { out.push_byte(b + 32) } else { out.push_byte(b) }
+    }
+    let tb = std.text.Builder.new()
+    tb.push_utf8_lossy(out.view_of())
+    tb.finish()
+}
+
+/// ASCII uppercase conversion (zero dependencies).
+pub fn ascii_upper(s: str) -> str {
+    let raw = std.bytes.of_str(s)
+    let out = std.bytes.Bytes.new()
+    for b in raw.view_of() {
+        if b >= 'a' && b <= 'z' { out.push_byte(b - 32) } else { out.push_byte(b) }
+    }
+    let tb = std.text.Builder.new()
+    tb.push_utf8_lossy(out.view_of())
+    tb.finish()
+}
+
+pub fn ElementPatchMode.from_str(s: str) -> Option<ElementPatchMode> {
+    match ascii_lower(s.trim()) {
+        "outer" => .Some(.Outer)
+        "inner" => .Some(.Inner)
+        "replace" => .Some(.Replace)
+        "prepend" => .Some(.Prepend)
+        "append" => .Some(.Append)
+        "before" => .Some(.Before)
+        "after" => .Some(.After)
+        "remove" => .Some(.Remove)
+        _ => .None
+    }
+}
+
+/// DOM namespace for `datastar-patch-elements` (HTML is default and omitted on the wire).
+pub enum Namespace {
+    Html,
+    Svg,
+    MathMl,
+}
+
+pub fn Namespace.as_str(ns: Namespace) -> str {
+    match ns {
+        .Html => "html"
+        .Svg => "svg"
+        .MathMl => "mathml"
+    }
+}
+
+pub fn Namespace.from_str(s: str) -> Option<Namespace> {
+    match ascii_lower(s.trim()) {
+        "html" => .Some(.Html)
+        "svg" => .Some(.Svg)
+        "mathml" => .Some(.MathMl)
+        _ => .None
+    }
+}

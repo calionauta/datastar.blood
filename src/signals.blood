@@ -1,0 +1,103 @@
+namespace datastar
+
+priv fn hex_val(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { .Some(b - '0') }
+    else if b >= 'a' && b <= 'f' { .Some(b - 'a' + 10) }
+    else if b >= 'A' && b <= 'F' { .Some(b - 'A' + 10) }
+    else { .None }
+}
+
+/// Decode a URL-encoded query component (`%XX` and `+` -> space).
+pub fn url_decode(s: str) -> str {
+    let raw = std.bytes.of_str(s)
+    let bytes = raw.view_of()
+    let n = bytes.len()
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < n {
+        let b = bytes[i]
+        if b == '+' {
+            out.push_byte(' ')
+            i += 1
+        } else if b == '%' && i + 2 < n {
+            match (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                (.Some(hi), .Some(lo)) => {
+                    out.push_byte((hi << 4) | lo)
+                    i += 3
+                }
+                _ => {
+                    out.push_byte(b)
+                    i += 1
+                }
+            }
+        } else {
+            out.push_byte(b)
+            i += 1
+        }
+    }
+    let tb = std.text.Builder.new()
+    tb.push_utf8_lossy(out.view_of())
+    tb.finish()
+}
+
+/// Look up and URL-decode a single query parameter from a raw query string (no leading `?`).
+pub fn query_param(query: str, key: str) -> Option<str> {
+    let q = if query.starts_with("?") { query[1..query.len()].clone() } else { query.clone() }
+    if q.is_empty() { return .None }
+    for part in q.split("&") {
+        if part.is_empty() { continue }
+        let eq: Option<u64> = try part.find("=")
+        if eq is .Some(idx) {
+            let k = url_decode(part[0..idx].clone())
+            if k == key {
+                return .Some(url_decode(part[idx + 1..part.len()].clone()))
+            }
+        }
+    }
+    .None
+}
+
+/// Returns true when the `Datastar-Request` header equals `"true"`.
+pub fn is_datastar_request_header(header_val: Option<str>) -> bool {
+    match header_val {
+        .Some(v) => v.trim() == "true"
+        .None => false
+    }
+}
+
+/// Extract raw Datastar signal JSON string without validating it:
+/// - `GET`, `DELETE`, `HEAD`: URL-decoded `datastar` query parameter
+/// - `POST`, `PUT`, `PATCH`, `QUERY`, etc.: request body
+pub fn read_signals_raw(method: str, query: str, body: str) -> str {
+    let m = ascii_upper(method.trim())
+    if m == "GET" || m == "DELETE" || m == "HEAD" {
+        query_param(query, DATASTAR_KEY) ?? ""
+    } else {
+        body.clone()
+    }
+}
+
+/// Extract and validate incoming Datastar signals as JSON per SDK ADR.
+/// Fails with `DatastarError.missing_signals` when empty, or `DatastarError.invalid_json` on malformed JSON.
+pub fn read_signals_json(method: str, query: str, body: str) -> str fails { DatastarError } {
+    let raw = read_signals_raw(method, query, body)
+    if raw.trim().is_empty() {
+        fail DatastarError.missing_signals("missing Datastar signals payload")
+    }
+    try {
+        let _ = std.json.format_pretty(raw.clone())?
+    } catch {
+        _ => fail DatastarError.invalid_json("invalid Datastar signals JSON")
+    }
+    move raw
+}
+
+/// Extract and decode incoming Datastar signals directly into any `@derive(std.Json)` type.
+pub fn read_signals<T: std.Json>(method: str, query: str, body: str) -> T fails { DatastarError } {
+    let raw = read_signals_json(method, query, body)?
+    try {
+        std.json.decode<T>(raw)?
+    } catch {
+        _ => fail DatastarError.invalid_json("failed to decode Datastar signals into target type")
+    }
+}

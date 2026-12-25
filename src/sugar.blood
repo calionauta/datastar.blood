@@ -1,0 +1,97 @@
+namespace datastar
+
+/// Standard SSE response headers per Datastar SDK ADR.
+pub fn sse_headers() -> Vec<(str, str)> {
+    [
+        ("Content-Type", SSE_CONTENT_TYPE),
+        ("Cache-Control", CACHE_CONTROL_NO_CACHE),
+        ("Connection", CONNECTION_KEEP_ALIVE),
+        ("X-Accel-Buffering", X_ACCEL_BUFFERING_NO),
+    ]
+}
+
+/// Recommended static response headers when serving the embedded `datastar_js()` bundle.
+pub fn script_headers() -> Vec<(str, str)> {
+    [
+        ("Content-Type", "application/javascript; charset=utf-8"),
+        ("Cache-Control", "public, max-age=3600"),
+        ("ETag", "\"datastar-v$DATASTAR_VERSION\""),
+    ]
+}
+
+priv fn escape_js_single(s: str) -> str {
+    let raw = std.bytes.of_str(s)
+    let bytes = raw.view_of()
+    let b = std.text.Builder.new()
+    for c in bytes {
+        match c {
+            '\\' => b.push_str("\\\\")
+            '\'' => b.push_str("\\'")
+            '\n' => b.push_str("\\n")
+            '\r' => b.push_str("\\r")
+            ch if ch < 128 => b.push_byte(ch)
+            _ => b.push_byte(c)
+        }
+    }
+    b.finish()
+}
+
+/// Redirect the browser to a new URL via `ExecuteScript`.
+pub fn SseWriter.redirect(mut w: SseWriter, url: str) {
+    let escaped = escape_js_single(url)
+    w.execute_script("setTimeout(() => { window.location = '$escaped' })", ExecuteScriptOptions {})
+}
+
+/// Replace the current browser URL without reloading via `history.replaceState`.
+pub fn SseWriter.replace_url(mut w: SseWriter, url: str) {
+    let escaped = escape_js_single(url)
+    w.execute_script("window.history.replaceState({}, '', '$escaped')", ExecuteScriptOptions {})
+}
+
+/// Log a message to the browser console via `ExecuteScript`.
+pub fn SseWriter.console_log(mut w: SseWriter, msg: str) {
+    let escaped = escape_js_single(msg)
+    w.execute_script("console.log('$escaped')", ExecuteScriptOptions {})
+}
+
+/// Log an error message to the browser console via `ExecuteScript`.
+pub fn SseWriter.console_error(mut w: SseWriter, msg: str) {
+    let escaped = escape_js_single(msg)
+    w.execute_script("console.error('$escaped')", ExecuteScriptOptions {})
+}
+
+/// Dispatch a DOM `CustomEvent` on `document` or matching selector(s).
+pub fn SseWriter.dispatch_custom_event(
+    mut w: SseWriter,
+    event_name: str,
+    detail_json: str,
+    opts: DispatchCustomEventOptions,
+) {
+    let name_esc = escape_js_single(event_name)
+    let detail = if detail_json.trim().is_empty() { "{}" } else { detail_json }
+    let init = "{bubbles:${opts.bubbles},cancelable:${opts.cancelable},composed:${opts.composed},detail:$detail}"
+    let script = if opts.selector.is_empty() {
+        "document.dispatchEvent(new CustomEvent('$name_esc', $init))"
+    } else {
+        let sel_esc = escape_js_single(opts.selector)
+        "document.querySelectorAll('$sel_esc').forEach((el) => el.dispatchEvent(new CustomEvent('$name_esc', $init)))"
+    }
+    w.execute_script(script, ExecuteScriptOptions {
+        auto_remove: true,
+        event_id: opts.event_id.clone(),
+        retry_duration_ms: opts.retry_duration_ms,
+    })
+}
+
+// Datastar backend action attribute helpers (mirroring `datastar-go`).
+
+pub fn get_sse(url: str) -> str { "@get('${escape_js_single(url)}')" }
+pub fn post_sse(url: str) -> str { "@post('${escape_js_single(url)}')" }
+pub fn put_sse(url: str) -> str { "@put('${escape_js_single(url)}')" }
+pub fn patch_sse(url: str) -> str { "@patch('${escape_js_single(url)}')" }
+pub fn delete_sse(url: str) -> str { "@delete('${escape_js_single(url)}')" }
+
+/// Emit the `data-nonce` attribute enabling Datastar v1 CSP-safe mode (no `'unsafe-eval'`).
+pub fn csp_nonce_attr(nonce: str) -> str {
+    "data-nonce=\"$nonce\""
+}
