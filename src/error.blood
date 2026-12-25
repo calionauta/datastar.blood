@@ -6,26 +6,152 @@ pub enum ErrorKind {
     MissingSignals,
     InvalidMode,
     InvalidNamespace,
+    EmptySelector,
+    MissingTarget,
+    NonObjectSignals,
+    IgnoredViewTransitionSelector,
+    EmptyScript,
+    DuplicateScriptAttr,
+    InvalidElementId,
+    InvalidSignalName,
+    LintFailed,
 }
 
-/// Error returned when reading or validating Datastar signals and options.
+/// AI-friendly error carrying a stable `code`, explanation `message`, and actionable `fix`.
 pub struct DatastarError {
     pub kind: ErrorKind,
+    pub code: str,
     pub message: str,
+    pub fix: str,
+}
+
+/// Format an error concisely for humans, CI logs, and LLM coding agents.
+pub fn DatastarError.format(e: DatastarError) -> str {
+    "[ERROR] ${e.code}: ${e.message} | fix: ${e.fix}"
 }
 
 pub fn DatastarError.invalid_json(msg: str) -> DatastarError {
-    DatastarError { kind: .InvalidJson, message: msg.clone() }
+    DatastarError {
+        kind: .InvalidJson,
+        code: "INVALID_JSON",
+        message: msg.clone(),
+        fix: "Send a valid UTF-8 JSON payload matching the target signal schema",
+    }
 }
 
 pub fn DatastarError.missing_signals(msg: str) -> DatastarError {
-    DatastarError { kind: .MissingSignals, message: msg.clone() }
+    DatastarError {
+        kind: .MissingSignals,
+        code: "MISSING_SIGNALS",
+        message: msg.clone(),
+        fix: "Ensure GET/DELETE requests pass ?datastar=<url-encoded JSON> or POST/PUT/PATCH sends a JSON body",
+    }
 }
 
 pub fn DatastarError.invalid_mode(msg: str) -> DatastarError {
-    DatastarError { kind: .InvalidMode, message: msg.clone() }
+    DatastarError {
+        kind: .InvalidMode,
+        code: "INVALID_MODE",
+        message: msg.clone(),
+        fix: "Use one of: outer, inner, replace, prepend, append, before, after, remove",
+    }
 }
 
 pub fn DatastarError.invalid_namespace(msg: str) -> DatastarError {
-    DatastarError { kind: .InvalidNamespace, message: msg.clone() }
+    DatastarError {
+        kind: .InvalidNamespace,
+        code: "INVALID_NAMESPACE",
+        message: msg.clone(),
+        fix: "Use one of: html, svg, mathml",
+    }
+}
+
+pub fn DatastarError.empty_selector(msg: str) -> DatastarError {
+    DatastarError {
+        kind: .EmptySelector,
+        code: "PATCH_SELECTOR_EMPTY",
+        message: msg.clone(),
+        fix: "Pass a non-empty CSS selector such as '#target' or use Selector.by_id(\"target\")",
+    }
+}
+
+pub fn DatastarError.missing_target(msg: str) -> DatastarError {
+    DatastarError {
+        kind: .MissingTarget,
+        code: "PATCH_ELEMENTS_NO_TARGET",
+        message: msg.clone(),
+        fix: "Set PatchElementsOptions.selector for inner/prepend/append/before/after/remove modes",
+    }
+}
+
+pub fn DatastarError.missing_element_id(msg: str) -> DatastarError {
+    DatastarError {
+        kind: .MissingTarget,
+        code: "PATCH_ELEMENTS_NO_ID",
+        message: msg.clone(),
+        fix: "Add an id=\"...\" attribute to the root HTML element or provide an explicit selector",
+    }
+}
+
+pub fn DatastarError.non_object_signals(msg: str) -> DatastarError {
+    DatastarError {
+        kind: .NonObjectSignals,
+        code: "PATCH_SIGNALS_NOT_OBJECT",
+        message: msg.clone(),
+        fix: "Send a JSON object (RFC 7386 merge patch), e.g. {\"count\":1}, not null, an array, or a primitive",
+    }
+}
+
+pub fn DatastarError.ignored_view_transition_selector(msg: str) -> DatastarError {
+    DatastarError {
+        kind: .IgnoredViewTransitionSelector,
+        code: "VIEW_TRANSITION_SELECTOR_IGNORED",
+        message: msg.clone(),
+        fix: "Set use_view_transition: true or leave view_transition_selector empty",
+    }
+}
+
+pub fn DatastarError.empty_script(msg: str) -> DatastarError {
+    DatastarError {
+        kind: .EmptyScript,
+        code: "EXECUTE_SCRIPT_EMPTY",
+        message: msg.clone(),
+        fix: "Provide non-empty JavaScript code to execute_script",
+    }
+}
+
+pub fn DatastarError.duplicate_script_attr(msg: str) -> DatastarError {
+    DatastarError {
+        kind: .DuplicateScriptAttr,
+        code: "EXECUTE_SCRIPT_DUPLICATE_AUTO_REMOVE",
+        message: msg.clone(),
+        fix: "Set auto_remove: false when passing a custom data-effect attribute on <script>",
+    }
+}
+
+pub fn DatastarError.invalid_element_id(msg: str) -> DatastarError {
+    DatastarError {
+        kind: .InvalidElementId,
+        code: "INVALID_ELEMENT_ID",
+        message: msg.clone(),
+        fix: "Pass a bare DOM ID without whitespace or leading '#', e.g. ElementId.parse(\"feed\")",
+    }
+}
+
+pub fn DatastarError.invalid_signal_name(msg: str) -> DatastarError {
+    DatastarError {
+        kind: .InvalidSignalName,
+        code: "INVALID_SIGNAL_NAME",
+        message: msg.clone(),
+        fix: "Use a valid JS identifier or dotpath matching [A-Za-z_$$][A-Za-z0-9_$$.]*",
+    }
+}
+
+pub fn DatastarError.lint_failed(msg: str) -> DatastarError {
+    DatastarError {
+        kind: .LintFailed,
+        code: "DATASTAR_LINT_FAILED",
+        message: msg.clone(),
+        fix: "Fix each reported Datastar lint error listed above before shipping",
+    }
 }

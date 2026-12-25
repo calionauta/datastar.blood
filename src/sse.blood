@@ -262,6 +262,95 @@ pub fn SseWriter.execute_script(mut w: SseWriter, script: str, opts: ExecuteScri
     })
 }
 
+priv fn has_html_id_attr(html: str) -> bool {
+    let lower = ascii_lower(html)
+    let raw = std.bytes.of_str(lower)
+    let bytes = raw.view_of()
+    let n = bytes.len()
+    let i: u64 = 0
+    while i + 3 < n {
+        if bytes[i] == 'i' && bytes[i + 1] == 'd' && bytes[i + 2] == '=' {
+            if i == 0 || bytes[i - 1] == ' ' || bytes[i - 1] == '\t' || bytes[i - 1] == '\n' || bytes[i - 1] == '\r' {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+/// Strict validating variant of `patch_elements`. Catches ignored `view_transition_selector`,
+/// missing/empty selectors on targeted modes, and missing `id="..."` on `outer`/`replace` morphs.
+pub fn SseWriter.try_patch_elements(
+    mut w: SseWriter,
+    elements: str,
+    opts: PatchElementsOptions,
+) fails { DatastarError } {
+    if !opts.use_view_transition && !opts.view_transition_selector.trim().is_empty() {
+        fail DatastarError.ignored_view_transition_selector("view_transition_selector is ignored when use_view_transition is false")
+    }
+    let has_sel = !opts.selector.trim().is_empty()
+    let needs_sel = match opts.mode {
+        .Outer | .Replace => false
+        _ => true
+    }
+    if needs_sel && !has_sel {
+        if opts.selector.is_empty() {
+            fail DatastarError.missing_target("mode '${opts.mode.as_str()}' requires a non-empty CSS selector")
+        }
+        fail DatastarError.empty_selector("selector contains only whitespace")
+    }
+    if !needs_sel && !has_sel && !has_html_id_attr(elements) {
+        fail DatastarError.missing_element_id("mode '${opts.mode.as_str()}' without selector requires an id=\"...\" attribute on the element")
+    }
+    w.patch_elements(elements, opts)
+}
+
+/// Compile-time guaranteed non-empty removal taking a validated `Selector`.
+pub fn SseWriter.try_remove_elements(mut w: SseWriter, sel: Selector, opts: SseEventOptions) {
+    w.remove_elements(sel.as_str(), opts)
+}
+
+/// Strict validating variant of `patch_signals`. Rejects malformed JSON, `null`, arrays, and primitives.
+pub fn SseWriter.try_patch_signals(
+    mut w: SseWriter,
+    signals_json: str,
+    opts: PatchSignalsOptions,
+) fails { DatastarError } {
+    let t = signals_json.trim()
+    if t.is_empty() {
+        fail DatastarError.non_object_signals("signals payload is empty")
+    }
+    try {
+        let _ = std.json.format_pretty(t.clone())?
+    } catch {
+        _ => fail DatastarError.invalid_json("signals payload is not valid JSON")
+    }
+    if !t.starts_with("{") || !t.ends_with("}") {
+        fail DatastarError.non_object_signals("signals payload must be a JSON object, got '$t'")
+    }
+    w.patch_signals(signals_json, opts)
+}
+
+/// Strict validating variant of `execute_script`. Rejects empty scripts and duplicate `data-effect` attributes.
+pub fn SseWriter.try_execute_script(
+    mut w: SseWriter,
+    script: str,
+    opts: ExecuteScriptOptions,
+) fails { DatastarError } {
+    if script.trim().is_empty() {
+        fail DatastarError.empty_script("script body must not be empty")
+    }
+    if opts.auto_remove {
+        for attr in opts.attributes {
+            if ascii_lower(attr.0.trim()) == "data-effect" {
+                fail DatastarError.duplicate_script_attr("auto_remove already emits data-effect=\"el.remove()\"")
+            }
+        }
+    }
+    w.execute_script(script, opts)
+}
+
 /// Emit a raw `retry: <ms>\n\n` directive (optional standalone helper).
 pub fn SseWriter.retry_ms(mut w: SseWriter, ms: i64) {
     w.buf.push_str("retry: $ms\n\n")

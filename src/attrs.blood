@@ -1,0 +1,280 @@
+namespace datastar
+
+/// Validated non-empty CSS selector (cannot be blank at runtime when constructed via `Selector.parse`).
+pub struct Selector {
+    priv raw: str,
+}
+
+pub fn Selector.parse(s: str) -> Selector fails { DatastarError } {
+    let trimmed = s.trim()
+    if trimmed.is_empty() {
+        fail DatastarError.empty_selector("CSS selector must not be empty")
+    }
+    Selector { raw: trimmed.clone() }
+}
+
+pub fn Selector.by_id(id: str) -> Selector fails { DatastarError } {
+    let eid = ElementId.parse(id)?
+    eid.to_selector()
+}
+
+pub fn Selector.as_str(s: Selector) -> str {
+    s.raw.clone()
+}
+
+/// Validated bare DOM element ID (no leading `#`, no whitespace).
+pub struct ElementId {
+    priv raw: str,
+}
+
+pub fn ElementId.parse(id: str) -> ElementId fails { DatastarError } {
+    let t = id.trim()
+    if t.is_empty() {
+        fail DatastarError.invalid_element_id("element ID must not be empty")
+    }
+    if t.starts_with("#") {
+        fail DatastarError.invalid_element_id("element ID '$t' must not start with '#'")
+    }
+    let raw = std.bytes.of_str(t)
+    for b in raw.view_of() {
+        if b == ' ' || b == '\t' || b == '\n' || b == '\r' {
+            fail DatastarError.invalid_element_id("element ID '$t' must not contain whitespace")
+        }
+    }
+    ElementId { raw: t.clone() }
+}
+
+pub fn ElementId.as_str(e: ElementId) -> str {
+    e.raw.clone()
+}
+
+pub fn ElementId.to_selector(e: ElementId) -> Selector {
+    Selector { raw: "#${e.raw}" }
+}
+
+/// Validated Datastar signal name or dotpath (`[A-Za-z_$][A-Za-z0-9_$.]*`).
+pub struct SignalName {
+    priv raw: str,
+}
+
+priv fn is_sig_start(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b == '$'
+}
+
+priv fn is_sig_cont(b: u8) -> bool {
+    is_sig_start(b) || (b >= '0' && b <= '9')
+}
+
+pub fn SignalName.parse(name: str) -> SignalName fails { DatastarError } {
+    let t = name.trim()
+    if t.is_empty() {
+        fail DatastarError.invalid_signal_name("signal name must not be empty")
+    }
+    if t.starts_with(".") || t.ends_with(".") {
+        fail DatastarError.invalid_signal_name("signal name '$t' cannot start or end with '.'")
+    }
+    let parts = t.split(".")
+    for part in parts {
+        if part.is_empty() {
+            fail DatastarError.invalid_signal_name("signal name '$t' contains an empty path segment")
+        }
+        let pb = std.bytes.of_str(part)
+        let pv = pb.view_of()
+        if !is_sig_start(pv[0]) {
+            fail DatastarError.invalid_signal_name("signal segment '$part' in '$t' must start with [A-Za-z_$$]")
+        }
+        let i: u64 = 1
+        while i < pv.len() {
+            if !is_sig_cont(pv[i]) {
+                fail DatastarError.invalid_signal_name("signal segment '$part' in '$t' contains invalid character")
+            }
+            i += 1
+        }
+    }
+    SignalName { raw: t.clone() }
+}
+
+pub fn SignalName.as_str(s: SignalName) -> str {
+    s.raw.clone()
+}
+
+/// Returns the Datastar expression reference (e.g. `"$$searchQuery"`).
+pub fn SignalName.ref_expr(s: SignalName) -> str {
+    "$$${s.raw}"
+}
+
+/// Explicit marker type for two-way `data-bind` client-owned inputs.
+/// Intentionally has no `patch_signals` helper so background server merges
+/// are guided away from clobbering live user input.
+pub struct ClientSignal<T> {
+    pub value: T,
+}
+
+/// Events that only fire reliably on `window` (prevents `ON_LOAD_NO_EVENT`,
+/// `ON_RESIZE_NO_EVENT`, `ON_HASHCHANGE_NO_EVENT` at compile time).
+pub enum WindowEvent {
+    Load,
+    Resize,
+    HashChange,
+    PopState,
+    Scroll,
+    KeyDown,
+    KeyUp,
+    Focus,
+    Blur,
+}
+
+pub fn WindowEvent.as_str(ev: WindowEvent) -> str {
+    match ev {
+        .Load => "load"
+        .Resize => "resize"
+        .HashChange => "hashchange"
+        .PopState => "popstate"
+        .Scroll => "scroll"
+        .KeyDown => "keydown"
+        .KeyUp => "keyup"
+        .Focus => "focus"
+        .Blur => "blur"
+    }
+}
+
+/// Events that fire on `document` (prevents `ON_DOM_CONTENT_LOADED_NO_EVENT` at compile time).
+pub enum DocumentEvent {
+    DomContentLoaded,
+    VisibilityChange,
+    KeyDown,
+    Click,
+}
+
+pub fn DocumentEvent.as_str(ev: DocumentEvent) -> str {
+    match ev {
+        .DomContentLoaded => "DOMContentLoaded"
+        .VisibilityChange => "visibilitychange"
+        .KeyDown => "keydown"
+        .Click => "click"
+    }
+}
+
+/// Valid modifiers for `data-on:*` attributes.
+pub enum OnModifier {
+    Once,
+    Passive,
+    Capture,
+    Prevent,
+    Stop,
+    Outside,
+    Window,
+    Document,
+    ViewTransition,
+    DelayMs(i64),
+    DebounceMs(i64),
+    ThrottleMs(i64),
+}
+
+pub fn OnModifier.as_str(m: OnModifier) -> str {
+    match m {
+        .Once => "__once"
+        .Passive => "__passive"
+        .Capture => "__capture"
+        .Prevent => "__prevent"
+        .Stop => "__stop"
+        .Outside => "__outside"
+        .Window => "__window"
+        .Document => "__document"
+        .ViewTransition => "__viewtransition"
+        .DelayMs(ms) => "__delay.${ms}ms"
+        .DebounceMs(ms) => "__debounce.${ms}ms"
+        .ThrottleMs(ms) => "__throttle.${ms}ms"
+    }
+}
+
+priv fn esc_attr_val(s: str) -> str {
+    let raw = std.bytes.of_str(s)
+    let b = std.text.Builder.new()
+    for c in raw.view_of() {
+        match c {
+            '&' => b.push_str("&amp;")
+            '"' => b.push_str("&quot;")
+            '<' => b.push_str("&lt;")
+            '>' => b.push_str("&gt;")
+            _ => b.push_byte(c)
+        }
+    }
+    b.finish()
+}
+
+pub fn attr_init(expr: str) -> str {
+    "data-init=\"${esc_attr_val(expr)}\""
+}
+
+pub fn attr_effect(expr: str) -> str {
+    "data-effect=\"${esc_attr_val(expr)}\""
+}
+
+pub fn attr_show(expr: str) -> str {
+    "data-show=\"${esc_attr_val(expr)}\""
+}
+
+pub fn attr_text(expr: str) -> str {
+    "data-text=\"${esc_attr_val(expr)}\""
+}
+
+pub fn attr_signals(json: str) -> str {
+    "data-signals=\"${esc_attr_val(json)}\""
+}
+
+pub fn attr_signals_if_missing(json: str) -> str {
+    "data-signals__ifmissing=\"${esc_attr_val(json)}\""
+}
+
+pub fn attr_bind(sig: SignalName) -> str {
+    "data-bind=\"${sig.as_str()}\""
+}
+
+pub fn attr_class(cls: str, expr: str) -> str {
+    "data-class:$cls=\"${esc_attr_val(expr)}\""
+}
+
+pub fn attr_style(prop: str, expr: str) -> str {
+    "data-style:$prop=\"${esc_attr_val(expr)}\""
+}
+
+pub fn attr_indicator(sig: SignalName) -> str {
+    "data-indicator=\"${sig.as_str()}\""
+}
+
+pub fn attr_on(event_name: str, expr: str, mods: Vec<OnModifier>) -> str {
+    let mb = std.text.Builder.new()
+    for m in mods {
+        mb.push_str(m.as_str())
+    }
+    "data-on:$event_name${mb.finish()}=\"${esc_attr_val(expr)}\""
+}
+
+pub fn attr_on_click(expr: str) -> str {
+    attr_on("click", expr, [])
+}
+
+pub fn attr_on_submit(expr: str) -> str {
+    attr_on("submit", expr, [.Prevent])
+}
+
+/// Always attaches `__window` so `load`, `resize`, and `hashchange` actually fire.
+pub fn attr_on_window(ev: WindowEvent, expr: str) -> str {
+    attr_on(ev.as_str(), expr, [.Window])
+}
+
+/// Always attaches `__document` so `DOMContentLoaded` and `visibilitychange` actually fire.
+pub fn attr_on_document(ev: DocumentEvent, expr: str) -> str {
+    attr_on(ev.as_str(), expr, [.Document])
+}
+
+/// Always emits valid `data-on-interval__duration.<ms>ms`.
+pub fn attr_on_interval(duration_ms: i64, expr: str) -> str {
+    let ms = if duration_ms > 0 { duration_ms } else { 1000 }
+    "data-on-interval__duration.${ms}ms=\"${esc_attr_val(expr)}\""
+}
+
+pub fn attr_on_signal_patch(expr: str) -> str {
+    "data-on-signal-patch=\"${esc_attr_val(expr)}\""
+}

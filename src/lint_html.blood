@@ -1,0 +1,714 @@
+namespace datastar.lint
+
+/// Symbols extracted from scanned HTML for cross-reference validation.
+pub struct HtmlSymbols {
+    pub ids: Vec<str>,
+    pub bound_signals: Vec<str>,
+}
+
+priv struct ParsedAttr {
+    name: str,
+    value: str,
+    line: i64,
+    col: i64,
+}
+
+priv fn contains_str(xs: Vec<str>, target: str) -> bool {
+    for x in xs {
+        if x == target { return true }
+    }
+    false
+}
+
+priv fn push_unique(mut xs: Vec<str>, val: str) {
+    if !val.is_empty() && !contains_str(xs, val) {
+        xs.push(val.clone())
+    }
+}
+
+priv fn kebab_to_camel(s: str) -> str {
+    let raw = std.bytes.of_str(s)
+    let out = std.bytes.Bytes.new()
+    let upper_next = false
+    for b in raw.view_of() {
+        if b == '-' {
+            upper_next = true
+        } else if upper_next {
+            if b >= 'a' && b <= 'z' { out.push_byte(b - 32) } else { out.push_byte(b) }
+            upper_next = false
+        } else {
+            out.push_byte(b)
+        }
+    }
+    let tb = std.text.Builder.new()
+    tb.push_utf8_lossy(out.view_of())
+    tb.finish()
+}
+
+priv fn is_ws(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+priv fn is_name_char(b: u8) -> bool {
+    !is_ws(b) && b != '=' && b != '>' && b != '/' && b != '<'
+}
+
+priv fn slice_str(bytes: [u8], start: u64, end: u64) -> str {
+    let tb = std.text.Builder.new()
+    if end > start {
+        tb.push_utf8_lossy(bytes[start..end])
+    }
+    tb.finish()
+}
+
+priv fn min3(a: u64, b: u64, c: u64) -> u64 {
+    let m = if a < b { a } else { b }
+    if m < c { m } else { c }
+}
+
+/// Pure-Blood Levenshtein edit distance for Datastar attribute typo detection.
+pub fn edit_distance(a: str, b: str) -> u64 {
+    let ab = std.bytes.of_str(a)
+    let bb = std.bytes.of_str(b)
+    let av = ab.view_of()
+    let bv = bb.view_of()
+    let m = av.len()
+    let n = bv.len()
+    if m == 0 { return n }
+    if n == 0 { return m }
+    let prev: Vec<u64> = []
+    let curr: Vec<u64> = []
+    for j in 0..(n + 1) {
+        prev.push(j)
+        curr.push(0)
+    }
+    for i in 1..(m + 1) {
+        curr[0] = i
+        for j in 1..(n + 1) {
+            let cost: u64 = if av[i - 1] == bv[j - 1] { 0 } else { 1 }
+            curr[j] = min3(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost)
+        }
+        for j in 0..(n + 1) {
+            prev[j] = curr[j]
+        }
+    }
+    prev[n]
+}
+
+priv fn is_core_attr(base: str) -> bool {
+    match base {
+        "attr"
+        | "bind"
+        | "class"
+        | "computed"
+        | "effect"
+        | "ignore"
+        | "ignore-morph"
+        | "indicator"
+        | "init"
+        | "json-signals"
+        | "nonce"
+        | "on"
+        | "on-intersect"
+        | "on-interval"
+        | "on-signal-patch"
+        | "on-signal-patch-filter"
+        | "preserve-attr"
+        | "ref"
+        | "show"
+        | "signals"
+        | "style"
+        | "text" => true
+        _ => false
+    }
+}
+
+priv fn is_pro_attr(base: str) -> bool {
+    match base {
+        "animate"
+        | "custom-validity"
+        | "on-raf"
+        | "on-resize"
+        | "persist"
+        | "query-string"
+        | "replace-url"
+        | "scroll-into-view"
+        | "view-transition" => true
+        _ => false
+    }
+}
+
+priv fn is_key_denied_attr(base: str) -> bool {
+    match base {
+        "effect"
+        | "ignore"
+        | "ignore-morph"
+        | "init"
+        | "json-signals"
+        | "nonce"
+        | "on-intersect"
+        | "on-interval"
+        | "on-signal-patch"
+        | "on-signal-patch-filter"
+        | "preserve-attr"
+        | "show"
+        | "text" => true
+        _ => false
+    }
+}
+
+priv fn is_valid_modifier(base: str, mod_name: str) -> bool {
+    match base {
+        "on" => match mod_name {
+            "once" | "passive" | "capture" | "case" | "delay" | "debounce" | "throttle"
+            | "viewtransition" | "window" | "document" | "outside" | "prevent" | "stop" => true
+            _ => false
+        }
+        "on-interval" => match mod_name {
+            "duration" | "viewtransition" => true
+            _ => false
+        }
+        "on-intersect" => match mod_name {
+            "once" | "exit" | "half" | "full" | "threshold" | "delay" | "debounce" | "throttle" | "viewtransition" => true
+            _ => false
+        }
+        "on-signal-patch" => match mod_name {
+            "delay" | "debounce" | "throttle" | "viewtransition" => true
+            _ => false
+        }
+        "signals" => match mod_name {
+            "case" | "ifmissing" => true
+            _ => false
+        }
+        "bind" => match mod_name {
+            "case" | "prop" | "event" => true
+            _ => false
+        }
+        "class" | "computed" | "indicator" | "ref" => mod_name == "case"
+        "init" => match mod_name {
+            "delay" | "viewtransition" => true
+            _ => false
+        }
+        "json-signals" => mod_name == "terse"
+        "ignore" => mod_name == "self"
+        _ => false
+    }
+}
+
+priv fn suggest_typo(base: str) -> Option<str> {
+    let candidates = [
+        "attr", "bind", "class", "computed", "effect", "ignore", "ignore-morph",
+        "indicator", "init", "json-signals", "nonce", "on", "on-intersect",
+        "on-interval", "on-signal-patch", "on-signal-patch-filter", "preserve-attr",
+        "ref", "show", "signals", "style", "text",
+    ]
+    let best = ""
+    let best_d: u64 = 3
+    for cand in candidates {
+        let d = edit_distance(base, cand)
+        if d > 0 && d < best_d {
+            best_d = d
+            best = cand.clone()
+        }
+    }
+    if best_d <= 2 && !best.is_empty() {
+        .Some(best)
+    } else {
+        .None
+    }
+}
+
+priv fn is_load_capable_tag(tag: str) -> bool {
+    match tag {
+        "body" | "img" | "iframe" | "script" | "link" | "style" | "video" | "audio" | "object" | "embed" | "svg" => true
+        _ => false
+    }
+}
+
+priv fn is_form_control_tag(tag: str) -> bool {
+    if tag == "input" || tag == "select" || tag == "textarea" {
+        return true
+    }
+    // Custom web components contain a hyphen
+    let h: Option<u64> = try tag.find("-")
+    h is .Some(_)
+}
+
+priv fn is_inline_js_handler(name_lower: str) -> bool {
+    match name_lower {
+        "onclick" | "onsubmit" | "onchange" | "oninput" | "onload"
+        | "onkeyup" | "onkeydown" | "onkeypress" | "onblur" | "onfocus"
+        | "onmouseenter" | "onmouseleave" | "ondblclick" => true
+        _ => false
+    }
+}
+
+priv fn is_foreign_attr(name_lower: str) -> bool {
+    if name_lower.starts_with("x-") || name_lower.starts_with("v-") || name_lower.starts_with("hx-") {
+        return true
+    }
+    if name_lower.starts_with("@") {
+        return true
+    }
+    false
+}
+
+/// Extract base name, optional `:key`, and `__modifiers` from a `data-*` attribute name.
+priv fn split_datastar_attr(after_data: str) -> (str, str, Vec<str>) {
+    let mod_parts = after_data.split("__")
+    let head = mod_parts[0]
+    let mods: Vec<str> = []
+    let i: u64 = 1
+    while i < mod_parts.len() {
+        let mp = mod_parts[i]
+        let dot: Option<u64> = try mp.find(".")
+        let mname = match dot {
+            .Some(di) => mp[0..di].clone()
+            .None => mp.clone()
+        }
+        if !mname.is_empty() {
+            mods.push(datastar.ascii_lower(mname))
+        }
+        i += 1
+    }
+    let colon: Option<u64> = try head.find(":")
+    let (base, key) = match colon {
+        .Some(ci) => (datastar.ascii_lower(head[0..ci].clone()), head[ci + 1..head.len()].clone())
+        .None => (datastar.ascii_lower(head.clone()), "")
+    }
+    (base, key, move mods)
+}
+
+priv fn scan_html(html: str, cfg: LintConfig, run_rules: bool) -> (Vec<Finding>, HtmlSymbols) {
+    let raw = std.bytes.of_str(html)
+    let bytes = raw.view_of()
+    let n = bytes.len()
+    let i: u64 = 0
+    let line: i64 = 1
+    let col: i64 = 1
+
+    let findings: Vec<Finding> = []
+    let ids: Vec<str> = []
+    let bound_signals: Vec<str> = []
+
+    let in_form = false
+    let form_has_bind = false
+    let form_has_submit = false
+    let form_line: i64 = 1
+    let form_col: i64 = 1
+
+    while i < n {
+        let b = bytes[i]
+        if b == '\n' {
+            line += 1
+            col = 1
+            i += 1
+            continue
+        }
+        if b != '<' {
+            col += 1
+            i += 1
+            continue
+        }
+
+        // Comment <!-- ... -->
+        if i + 3 < n && bytes[i + 1] == '!' && bytes[i + 2] == '-' && bytes[i + 3] == '-' {
+            i += 4
+            col += 4
+            while i + 2 < n && !(bytes[i] == '-' && bytes[i + 1] == '-' && bytes[i + 2] == '>') {
+                if bytes[i] == '\n' { line += 1; col = 1 } else { col += 1 }
+                i += 1
+            }
+            if i + 2 < n { i += 3; col += 3 }
+            continue
+        }
+
+        // Closing tag </tag>
+        if i + 1 < n && bytes[i + 1] == '/' {
+            let cs = i + 2
+            let ce = cs
+            while ce < n && is_name_char(bytes[ce]) { ce += 1 }
+            let close_tag = datastar.ascii_lower(slice_str(bytes, cs, ce))
+            if run_rules && close_tag == "form" && in_form {
+                if form_has_bind && !form_has_submit {
+                    findings.push(Finding.new(
+                        "FORM_SUBMIT_MISSING",
+                        .Warning,
+                        form_line,
+                        form_col,
+                        "<form> contains data-bind inputs but no data-on:submit handler",
+                        "Add data-on:submit=\"@post('/endpoint')\" to the <form>",
+                    ))
+                }
+                in_form = false
+                form_has_bind = false
+                form_has_submit = false
+            }
+            while i < n && bytes[i] != '>' {
+                if bytes[i] == '\n' { line += 1; col = 1 } else { col += 1 }
+                i += 1
+            }
+            if i < n { i += 1; col += 1 }
+            continue
+        }
+
+        // Declaration <!DOCTYPE ...> or <?...?>
+        if i + 1 < n && (bytes[i + 1] == '!' || bytes[i + 1] == '?') {
+            while i < n && bytes[i] != '>' {
+                if bytes[i] == '\n' { line += 1; col = 1 } else { col += 1 }
+                i += 1
+            }
+            if i < n { i += 1; col += 1 }
+            continue
+        }
+
+        // Opening tag <tag attr="val" ...>
+        let tag_line = line
+        let tag_col = col
+        i += 1
+        col += 1
+        let ts = i
+        while i < n && is_name_char(bytes[i]) {
+            i += 1
+            col += 1
+        }
+        let tag = datastar.ascii_lower(slice_str(bytes, ts, i))
+        if tag.is_empty() {
+            continue
+        }
+
+        let attrs: Vec<ParsedAttr> = []
+        while i < n {
+            while i < n && is_ws(bytes[i]) {
+                if bytes[i] == '\n' { line += 1; col = 1 } else { col += 1 }
+                i += 1
+            }
+            if i >= n { break }
+            if bytes[i] == '>' {
+                i += 1
+                col += 1
+                break
+            }
+            if bytes[i] == '/' {
+                i += 1
+                col += 1
+                continue
+            }
+
+            let al = line
+            let ac = col
+            let ns = i
+            while i < n && is_name_char(bytes[i]) {
+                i += 1
+                col += 1
+            }
+            let aname = slice_str(bytes, ns, i)
+            if aname.is_empty() {
+                i += 1
+                col += 1
+                continue
+            }
+            while i < n && is_ws(bytes[i]) {
+                if bytes[i] == '\n' { line += 1; col = 1 } else { col += 1 }
+                i += 1
+            }
+            let aval = ""
+            if i < n && bytes[i] == '=' {
+                i += 1
+                col += 1
+                while i < n && is_ws(bytes[i]) {
+                    if bytes[i] == '\n' { line += 1; col = 1 } else { col += 1 }
+                    i += 1
+                }
+                if i < n && (bytes[i] == '"' || bytes[i] == '\'') {
+                    let quote = bytes[i]
+                    i += 1
+                    col += 1
+                    let vs = i
+                    while i < n && bytes[i] != quote {
+                        if bytes[i] == '\n' { line += 1; col = 1 } else { col += 1 }
+                        i += 1
+                    }
+                    aval = slice_str(bytes, vs, i)
+                    if i < n { i += 1; col += 1 }
+                } else {
+                    let vs = i
+                    while i < n && !is_ws(bytes[i]) && bytes[i] != '>' {
+                        i += 1
+                        col += 1
+                    }
+                    aval = slice_str(bytes, vs, i)
+                }
+            }
+            attrs.push(ParsedAttr { name: aname, value: aval, line: al, col: ac })
+        }
+
+        // Analyze element attributes
+        let has_id = false
+        let has_signal_patch = false
+        let init_idx: i64 = -1
+        let indicator_idx: i64 = -1
+        let elem_has_bind = false
+        let elem_has_submit = false
+
+        for ai in 0..attrs.len() {
+            let a = attrs[ai]
+            let lower_name = datastar.ascii_lower(a.name)
+            if lower_name == "id" && !a.value.trim().is_empty() {
+                has_id = true
+                push_unique(mut ids, a.value.trim().clone())
+            }
+            if lower_name.starts_with("data-") {
+                let after = a.name[5..a.name.len()].clone()
+                let (base, key, mods) = split_datastar_attr(after)
+                if base == "bind" {
+                    elem_has_bind = true
+                    let sig = if !key.is_empty() { kebab_to_camel(key) } else { a.value.trim().clone() }
+                    push_unique(mut bound_signals, sig)
+                }
+                if base == "on" && datastar.ascii_lower(key) == "submit" {
+                    elem_has_submit = true
+                }
+                if base == "on-signal-patch" {
+                    has_signal_patch = true
+                }
+                if base == "init" && init_idx < 0 {
+                    init_idx = ai.to_i64()
+                }
+                if base == "indicator" && indicator_idx < 0 {
+                    indicator_idx = ai.to_i64()
+                }
+
+                if run_rules {
+                    // Check unknown / typo / pro attributes
+                    if is_pro_attr(base) {
+                        let sev = if cfg.strict_pro { Severity.Error } else { Severity.Warning }
+                        findings.push(Finding.new(
+                            "PRO_ATTR",
+                            sev,
+                            a.line,
+                            a.col,
+                            "attribute '${a.name}' requires Datastar Pro",
+                            "Use the Datastar Pro bundle or replace with a core attribute",
+                        ))
+                    } else if !is_core_attr(base) && !contains_str(cfg.allowed_data_attrs, lower_name) {
+                        match suggest_typo(base) {
+                            .Some(sug) => {
+                                findings.push(Finding.new(
+                                    "UNKNOWN_ATTR_TYPO",
+                                    .Error,
+                                    a.line,
+                                    a.col,
+                                    "unknown Datastar attribute '${a.name}' looks like a typo for 'data-$sug'",
+                                    "Rename '${a.name}' to 'data-$sug'",
+                                ))
+                            }
+                            .None => {
+                                findings.push(Finding.new(
+                                    "UNKNOWN_ATTR",
+                                    .Warning,
+                                    a.line,
+                                    a.col,
+                                    "unknown data-* attribute '${a.name}'",
+                                    "Fix if meant to be Datastar; if intentional custom data attribute, add '${lower_name}' to allowed_data_attrs",
+                                ))
+                            }
+                        }
+                    } else if is_core_attr(base) {
+                        // Key-not-allowed check
+                        if !key.is_empty() && is_key_denied_attr(base) {
+                            findings.push(Finding.new(
+                                "KEY_NOT_ALLOWED",
+                                .Error,
+                                a.line,
+                                a.col,
+                                "attribute 'data-$base' does not accept a ':$key' sub-key",
+                                "Remove ':$key' from '${a.name}'",
+                            ))
+                        }
+                        // Modifier validation
+                        for m in mods {
+                            if !is_valid_modifier(base, m) {
+                                findings.push(Finding.new(
+                                    "INVALID_MODIFIER",
+                                    .Error,
+                                    a.line,
+                                    a.col,
+                                    "invalid modifier '__$m' on 'data-$base'",
+                                    "Remove '__$m' or use a valid Datastar v1 modifier for 'data-$base'",
+                                ))
+                            }
+                        }
+                        // All 5 DOM event traps
+                        if base == "on" {
+                            let ev_l = datastar.ascii_lower(key)
+                            let has_win = contains_str(mods, "window")
+                            let has_doc = contains_str(mods, "document")
+                            if ev_l == "init" {
+                                findings.push(Finding.new(
+                                    "ON_INIT_NO_EVENT",
+                                    .Error,
+                                    a.line,
+                                    a.col,
+                                    "data-on:init never fires because DOM has no 'init' event",
+                                    "Replace '${a.name}' with 'data-init'",
+                                ))
+                            } else if ev_l == "load" && !has_win && !is_load_capable_tag(tag) {
+                                findings.push(Finding.new(
+                                    "ON_LOAD_NO_EVENT",
+                                    .Error,
+                                    a.line,
+                                    a.col,
+                                    "data-on:load on <$tag> silently never fires",
+                                    "Use 'data-init' instead, or add '__window' (data-on:load__window)",
+                                ))
+                            } else if ev_l == "domcontentloaded" && !has_doc {
+                                findings.push(Finding.new(
+                                    "ON_DOM_CONTENT_LOADED_NO_EVENT",
+                                    .Error,
+                                    a.line,
+                                    a.col,
+                                    "data-on:$key only fires on document, not on <$tag>",
+                                    "Use 'data-init' or add '__document' (data-on:DOMContentLoaded__document)",
+                                ))
+                            } else if ev_l == "resize" && !has_win {
+                                findings.push(Finding.new(
+                                    "ON_RESIZE_NO_EVENT",
+                                    .Error,
+                                    a.line,
+                                    a.col,
+                                    "data-on:resize only fires on window, not on <$tag>",
+                                    "Add '__window' (data-on:resize__window) or use ResizeObserver",
+                                ))
+                            } else if ev_l == "hashchange" && !has_win {
+                                findings.push(Finding.new(
+                                    "ON_HASHCHANGE_NO_EVENT",
+                                    .Error,
+                                    a.line,
+                                    a.col,
+                                    "data-on:hashchange only fires on window, not on <$tag>",
+                                    "Add '__window' (data-on:hashchange__window)",
+                                ))
+                            }
+                        }
+                        // Bind checks
+                        if base == "bind" {
+                            if key.is_empty() && a.value.trim().is_empty() {
+                                findings.push(Finding.new(
+                                    "BIND_NO_NAME",
+                                    .Error,
+                                    a.line,
+                                    a.col,
+                                    "data-bind has no signal name",
+                                    "Write data-bind=\"signalName\" or data-bind:signal-name",
+                                ))
+                            }
+                            if !is_form_control_tag(tag) && !contains_str(mods, "prop") {
+                                findings.push(Finding.new(
+                                    "BIND_NON_FORM",
+                                    .Warning,
+                                    a.line,
+                                    a.col,
+                                    "data-bind on <$tag> without __prop modifier",
+                                    "Use data-bind on <input>/<select>/<textarea>, or add __prop.<propName>",
+                                ))
+                            }
+                        }
+                    }
+                }
+            } else if run_rules {
+                if is_inline_js_handler(lower_name) {
+                    let ev_sub = lower_name[2..lower_name.len()].clone()
+                    findings.push(Finding.new(
+                        "INLINE_JS_HANDLER",
+                        .Error,
+                        a.line,
+                        a.col,
+                        "native inline handler '${a.name}' bypasses Datastar",
+                        "Replace '${a.name}' with 'data-on:$ev_sub'",
+                    ))
+                } else if is_foreign_attr(lower_name) {
+                    findings.push(Finding.new(
+                        "FOREIGN_ATTR",
+                        .Error,
+                        a.line,
+                        a.col,
+                        "foreign hypermedia/framework attribute '${a.name}' detected",
+                        "Replace '${a.name}' with its Datastar v1 equivalent",
+                    ))
+                }
+            }
+        }
+
+        if run_rules {
+            if has_signal_patch && !has_id {
+                findings.push(Finding.new(
+                    "PATCH_ELEMENTS_NO_ID",
+                    .Warning,
+                    tag_line,
+                    tag_col,
+                    "<$tag> has data-on-signal-patch without an id attribute",
+                    "Add id=\"...\" so Datastar can morph this element reliably",
+                ))
+            }
+            if init_idx >= 0 && indicator_idx > init_idx {
+                findings.push(Finding.new(
+                    "INDICATOR_AFTER_INIT",
+                    .Warning,
+                    tag_line,
+                    tag_col,
+                    "data-indicator appears after data-init on <$tag>",
+                    "Place data-indicator before data-init because Datastar evaluates attributes in order",
+                ))
+            }
+        }
+
+        if tag == "form" {
+            in_form = true
+            form_has_bind = elem_has_bind
+            form_has_submit = elem_has_submit
+            form_line = tag_line
+            form_col = tag_col
+        } else if in_form && elem_has_bind {
+            form_has_bind = true
+        }
+
+        // Skip raw-text content inside <script> and <style>
+        if tag == "script" || tag == "style" {
+            let end_needle = "</$tag"
+            let nl = end_needle.len()
+            let nb = std.bytes.of_str(end_needle)
+            let nv = nb.view_of()
+            while i < n {
+                if i + nl < n && bytes[i] == '<' && bytes[i + 1] == '/' {
+                    let matched = true
+                    for k in 0..nl {
+                        let cb = bytes[i + k]
+                        let lc = if cb >= 'A' && cb <= 'Z' { cb + 32 } else { cb }
+                        if lc != nv[k] {
+                            matched = false
+                            break
+                        }
+                    }
+                    if matched { break }
+                }
+                if bytes[i] == '\n' { line += 1; col = 1 } else { col += 1 }
+                i += 1
+            }
+        }
+    }
+
+    (move findings, HtmlSymbols { ids: move ids, bound_signals: move bound_signals })
+}
+
+/// Extract all element IDs and `data-bind` signal names from an HTML string.
+pub fn collect_html_symbols(html: str) -> HtmlSymbols {
+    let (_, syms) = scan_html(html, LintConfig {}, false)
+    move syms
+}
+
+/// Lint an HTML document or fragment for Datastar v1 mistakes, typos, DOM traps, and form issues.
+pub fn lint_html(html: str, cfg: LintConfig) -> Vec<Finding> {
+    let (findings, _) = scan_html(html, cfg, true)
+    apply_suppressions(findings, cfg)
+}

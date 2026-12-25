@@ -1,11 +1,11 @@
 # datastar.blood
 
-A zero-dependency, pure-Blood (`caps: []`, `deps: []`) **Datastar v1 SDK** conforming 1:1 to the official [`starfederation/datastar/sdk/ADR.md`](https://github.com/starfederation/datastar/blob/develop/sdk/ADR.md) specification, with the official **Datastar v1.0.5** client bundle (`35,673` bytes) embedded directly inside the library.
+A zero-dependency, pure-Blood (`caps: []`, `deps: []`) **Datastar v1 SDK** conforming 1:1 to the official [`starfederation/datastar/sdk/ADR.md`](https://github.com/starfederation/datastar/blob/develop/sdk/ADR.md) specification, with the official **Datastar v1.0.5** client bundle (`35,673` bytes) embedded directly inside the library — plus **AI-friendly structured errors**, **typed attribute builders**, and a **built-in `datastar.lint` engine**.
 
 ## Installation
 
 ```sh
-blood pkg add github:calionauta/datastar.blood@v0.1.0 --name datastar
+blood pkg add github:calionauta/datastar.blood@v0.2.0 --name datastar
 blood pkg lock
 ```
 
@@ -14,7 +14,7 @@ Or in `package.blood`:
 ```blood
 Dep {
     name: "datastar"
-    source: .Git { url: "https://github.com/calionauta/datastar.blood.git", tag: "v0.1.0" }
+    source: .Git { url: "https://github.com/calionauta/datastar.blood.git", tag: "v0.2.0" }
     caps: []
 }
 ```
@@ -36,7 +36,7 @@ fn serve_datastar_js() -> http.Response {
 
 fn handle_increment(method: str, query: str, body: str) -> http.Response {
     let sig = try { datastar.read_signals<CounterSignals>(method, query, body)? } catch {
-        e => return http.Response.text(400, e.message)
+        e => return http.Response.text(400, e.format())
     }
     let next = sig.count + 1
     let w = datastar.SseWriter.new()
@@ -51,6 +51,46 @@ fn handle_increment(method: str, query: str, body: str) -> http.Response {
 
 For strict Content Security Policies without `'unsafe-eval'`, add `datastar.csp_nonce_attr(nonce)` to your `<html>` tag to activate Datastar v1.0.5's built-in inline `<script>` compiler.
 
+## AI-Friendly Errors & Typed Builders (v0.2.0)
+
+Every `DatastarError` now carries a stable `UPPER_SNAKE_CASE` `code`, explanation `message`, and actionable `fix`, formatted via `e.format()` as:
+
+```text
+[ERROR] PATCH_ELEMENTS_NO_TARGET: ... | fix: Set PatchElementsOptions.selector for inner/prepend/append/before/after/remove modes
+```
+
+### Validated Types & Strict Writers
+
+- `Selector.parse(s)` / `Selector.by_id(id)` — rejects blank selectors (`PATCH_SELECTOR_EMPTY`) and invalid IDs (`INVALID_ELEMENT_ID`).
+- `ElementId.parse(id)` — bare DOM ID (no leading `#`, no whitespace), convertible via `.to_selector()`.
+- `SignalName.parse(name)` — JS identifier or dotpath (`[A-Za-z_$][A-Za-z0-9_$.]*`), `.ref_expr()` returns `"$$<name>"`.
+- `ClientSignal<T>` — marker type for two-way `data-bind` client-owned inputs.
+- `WindowEvent`, `DocumentEvent`, `OnModifier` — typed enums for `attr_on_window`, `attr_on_document`, `attr_on`, `attr_on_click`, `attr_on_submit`, `attr_on_interval`, `attr_bind`, `attr_class`, `attr_style`, `attr_indicator`, `attr_init`, `attr_effect`, `attr_show`, `attr_text`, `attr_signals`, `attr_signals_if_missing`.
+- `SseWriter.try_patch_elements`, `try_remove_elements(sel: Selector, ...)`, `try_patch_signals`, `try_execute_script` — fail early with structured `DatastarError` codes before emitting broken SSE frames.
+
+## Built-in `datastar.lint` (inspired by [`calionauta/datastar-lint`](https://github.com/calionauta/datastar-lint))
+
+Run directly inside your app's `blood test` suite — no external binary or AST plugin required:
+
+```blood
+let cfg = datastar.lint.LintConfig {
+    allowed_data_attrs: ["data-custom"],
+    allows: [
+        datastar.lint.LintAllow {
+            code: "CLIENT_BOUND_SIGNAL_WRITTEN",
+            reason: "auto-select newly created item",
+        },
+    ],
+}
+let findings = datastar.lint.lint_exchange(page_html, sse_body, cfg)
+datastar.lint.assert_no_errors(findings)?
+```
+
+- **HTML rules (`lint_html`)**: `UNKNOWN_ATTR`, `UNKNOWN_ATTR_TYPO` (Levenshtein suggestion), `KEY_NOT_ALLOWED`, `INVALID_MODIFIER`, `PRO_ATTR` (`strict_pro: true`), `FOREIGN_ATTR`, `INLINE_JS_HANDLER`, `ON_INIT_NO_EVENT`, `ON_LOAD_NO_EVENT`, `ON_DOM_CONTENT_LOADED_NO_EVENT`, `ON_RESIZE_NO_EVENT`, `ON_HASHCHANGE_NO_EVENT`, `PATCH_ELEMENTS_NO_ID`, `BIND_NO_NAME`, `BIND_NON_FORM`, `FORM_SUBMIT_MISSING`, `INDICATOR_AFTER_INIT`.
+- **SSE & cross-reference rules (`lint_sse`, `lint_exchange`)**: `PATCH_ELEMENTS_NO_TARGET`, `PATCH_SELECTOR_EMPTY`, `PATCH_SIGNALS_NOT_OBJECT`, `EXECUTE_SCRIPT_EMPTY`, `CROSSREF_ORPHAN_SELECTOR`, `CLIENT_BOUND_SIGNAL_WRITTEN` (allows `onlyIfMissing: true`).
+- **Suppression policy**: enforces `SUPPRESS_UNKNOWN_CODE`, `SUPPRESS_NO_REASON`, `SUPPRESS_BLOCKED` (for silent-failure rules), and `SUPPRESS_UNUSED`.
+- **Outputs**: `format_findings(findings)` (human & LLM readable) and `findings_to_json(findings)` (machine readable).
+
 ## Official SDK Parity (`starfederation/datastar/sdk/ADR.md`)
 
 | Official ADR / `datastar-go` | `datastar.blood` |
@@ -59,15 +99,15 @@ For strict Content Security Policies without `'unsafe-eval'`, add `datastar.csp_
 | `ElementPatchMode` (`outer`, `inner`, `replace`, `prepend`, `append`, `before`, `after`, `remove`) | `datastar.ElementPatchMode` + `.from_str()` |
 | `Namespace` (`html`, `svg`, `mathml`) | `datastar.Namespace` + `.from_str()` |
 | `ServerSentEventGenerator.send` (ADR order, `eventId`, omit default `retry: 1000`) | `SseWriter.send` |
-| `PatchElements` (`selector`, `mode`, `useViewTransition`, `viewTransitionSelector`, `ns`, multiline) | `SseWriter.patch_elements`, `patch_elements_outer`, `patch_elements_inner`, `patch_elements_event` |
-| `RemoveElements` / `RemoveElementByID` | `SseWriter.remove_elements`, `remove_element_by_id`, `remove_elements_event` |
-| `PatchSignals` (`onlyIfMissing`, RFC 7386 JSON Merge Patch, multiline) | `SseWriter.patch_signals`, `patch_signals_if_missing`, `patch_signals_typed<T: std.Json>`, `patch_signals_event` |
+| `PatchElements` (`selector`, `mode`, `useViewTransition`, `viewTransitionSelector`, `ns`, multiline) | `SseWriter.patch_elements`, `try_patch_elements`, `patch_elements_outer`, `patch_elements_inner`, `patch_elements_event` |
+| `RemoveElements` / `RemoveElementByID` | `SseWriter.remove_elements`, `try_remove_elements`, `remove_element_by_id`, `remove_elements_event` |
+| `PatchSignals` (`onlyIfMissing`, RFC 7386 JSON Merge Patch, multiline) | `SseWriter.patch_signals`, `try_patch_signals`, `patch_signals_if_missing`, `patch_signals_typed<T: std.Json>`, `patch_signals_event` |
 | `RemoveSignals` (RFC 7386 `null`, supports dot-nested paths like `"two.alpha"`) | `SseWriter.remove_signals` |
-| `ExecuteScript` (`autoRemove`, custom `attributes`, multiline) | `SseWriter.execute_script`, `execute_script_event` |
+| `ExecuteScript` (`autoRemove`, custom `attributes`, multiline) | `SseWriter.execute_script`, `try_execute_script`, `execute_script_event` |
 | `ReadSignals` (`GET`/`DELETE`/`HEAD` query `datastar`, `POST`/`PUT`/`PATCH` body, strict JSON error) | `read_signals_raw`, `read_signals_json`, `read_signals<T: std.Json>` |
 | `Datastar-Request: true` detection | `is_datastar_request_header` |
 | Sugar (`Redirect`, `ReplaceURL`, `ConsoleLog`, `ConsoleError`, `DispatchCustomEvent`) | `SseWriter.redirect`, `replace_url`, `console_log`, `console_error`, `dispatch_custom_event` |
-| Attribute helpers (`GetSSE`..`DeleteSSE`) + CSP helper | `get_sse`, `post_sse`, `put_sse`, `patch_sse`, `delete_sse`, `csp_nonce_attr` |
+| Attribute helpers (`GetSSE`..`DeleteSSE`) + typed builders + CSP helper | `get_sse`..`delete_sse`, `attr_*`, `csp_nonce_attr` |
 | Embedded JS client bundle (`datastar.js` v1.0.5) | `datastar_js()` + `script_headers()` |
 
 ## Tests
@@ -76,7 +116,7 @@ For strict Content Security Policies without `'unsafe-eval'`, add `datastar.csp_
 blood check && blood test
 ```
 
-All **20 official Datastar SDK ADR golden conformance test vectors** pass byte-for-byte inside `src/datastar_tests.blood` (`7/7` test groups passing), along with typed `std.Json` decoding, error validation, sugar helpers, and bundle byte-length integrity (`35,673` bytes).
+Passes `12/12` test groups: all **20 official Datastar SDK ADR golden conformance test vectors** (`src/datastar_tests.blood`), plus typed builders, strict `SseWriter.try_*` validators, HTML/SSE/cross-reference lint rules, and suppression policy checks (`src/lint_tests.blood`).
 
 ## License
 
