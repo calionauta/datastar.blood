@@ -1,0 +1,4 @@
+entry = ["datastar.*"]
+
+[complexity]
+max = 25

@@ -147,8 +147,8 @@ pub struct El {
 /// Add one pre-rendered attribute string built by `datastar.attr_*` or `datastar.compat.*`.
 /// Fails fast on a malformed string instead of emitting broken HTML that only the browser rejects.
 pub fn El.attr(mut e: El, attr: str) fails { datastar.DatastarError } {
-    if !datastar.is_html_attr_string(attr) {
-        fail datastar.DatastarError.invalid_attribute("malformed attribute string: '$attr'")
+    if !datastar.is_html_attr_list(attr) {
+        fail datastar.DatastarError.invalid_attribute("malformed attribute string: '$attr'; expected name=\"value\" attributes")
     }
     e.attrs.push(attr.clone())
 }

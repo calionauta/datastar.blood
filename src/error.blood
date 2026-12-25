@@ -21,6 +21,7 @@ pub enum ErrorKind {
     InvalidAttribute,
     EmptyArgument,
     DuplicateSignal,
+    WrongEvent,
 }
 
 /// AI-friendly error carrying a stable `code`, explanation `message`, and actionable `fix`.
@@ -213,5 +214,14 @@ pub fn DatastarError.duplicate_signal(msg: str) -> DatastarError {
         code: "DUPLICATE_SIGNAL",
         message: msg.clone(),
         fix: "Declare each signal once per Signals collector; reuse the Sig handle it returned",
+    }
+}
+
+pub fn DatastarError.wrong_event(msg: str) -> DatastarError {
+    DatastarError {
+        kind: .WrongEvent,
+        code: "WRONG_EVENT",
+        message: msg.clone(),
+        fix: "Dispatch on ev.event: read_patch and encode_sse accept only datastar-patch-signals",
     }
 }

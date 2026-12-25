@@ -11,11 +11,11 @@ pub fn patch_signals<T: std.Json>(value: T, opts: datastar.PatchSignalsOptions) 
 }
 
 /// Decode the typed value out of a `datastar-patch-signals` event.
-/// Fails with `DATASAR_WRONG_EVENT` style `DatastarError` when the event is not a
-/// signal patch or its JSON does not decode into `T`.
+/// Fails fast with `WRONG_EVENT` when the event is not a signal patch, and with
+/// `MISSING_SIGNALS` / `INVALID_JSON` when the payload is absent or does not decode into `T`.
 pub fn read_patch<T: std.Json>(ev: datastar.SseEvent) -> T fails { datastar.DatastarError } {
     if ev.event != datastar.EventType.PatchSignals.as_str() {
-        fail datastar.DatastarError.invalid_mode("expected a datastar-patch-signals event, got '${ev.event}'")
+        fail datastar.DatastarError.wrong_event("expected a datastar-patch-signals event, got '${ev.event}'")
     }
     let b = std.text.Builder.new()
     let found = false
@@ -36,9 +36,13 @@ pub fn read_patch<T: std.Json>(ev: datastar.SseEvent) -> T fails { datastar.Data
     }
 }
 
-/// Wire an event into a plain SSE text frame (for clients that read text/event-stream
-/// directly, e.g. a fetch reader in the pkg/ui.web shim).
-pub fn encode_sse(ev: datastar.SseEvent) -> str {
+/// Wire a signal-patch event into a plain SSE text frame (for clients that read
+/// text/event-stream directly, e.g. a fetch reader in the pkg/ui.web shim).
+/// Fails fast with `WRONG_EVENT` for any other event kind instead of relabelling it.
+pub fn encode_sse(ev: datastar.SseEvent) -> str fails { datastar.DatastarError } {
+    if ev.event != datastar.EventType.PatchSignals.as_str() {
+        fail datastar.DatastarError.wrong_event("encode_sse only encodes datastar-patch-signals events, got '${ev.event}'")
+    }
     let lines: Vec<str> = []
     for line in ev.data.split("\n") {
         lines.push(line.clone())

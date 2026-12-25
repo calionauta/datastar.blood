@@ -100,7 +100,7 @@ datastar.lint.assert_no_errors(findings)?
 - **Suppression policy**: enforces `SUPPRESS_UNKNOWN_CODE`, `SUPPRESS_NO_REASON`, `SUPPRESS_BLOCKED` (for silent-failure rules), and `SUPPRESS_UNUSED`.
 - **Outputs**: `format_findings(findings)` (human & LLM readable) and `findings_to_json(findings)` (machine readable).
 
-## Pro-Free Shims, Typed HTML, Typed Signal Frames (v0.4.0)
+## Pro-Free Shims, Typed HTML, Typed Signal Frames (v0.4.0 → hardened in v0.5.0)
 
 No Datastar Pro code or licence is needed: every Pro convenience is reproduced with free attributes and plain JS expressions, and agents get the mapping from the lint itself.
 
@@ -130,7 +130,9 @@ Every fallible helper returns `fails { datastar.DatastarError }` (`?` at the cal
 
 ### `datastar.html` — typed signals and elements
 
-Signals are values (`Sig`), never raw strings inside expressions, so a signal that was not declared cannot be referenced; `Signals.attr()` emits `data-signals` from the same handles the markup uses. Seed defaults from a struct with `@derive(std.Json)`.
+Signals are values (`Sig`), never raw strings inside expressions, so you cannot mistype a signal name at a binding site: every attribute builder takes a `Sig`, and `Signals.attr()` emits `data-signals` from the same handles the markup uses. Seed defaults from a struct with `@derive(std.Json)` via `signals_from(value)`.
+
+Scope note: the guarantee is by handle, not by struct reflection. A typo at declaration (`sig("cuont", "0")` / `SignalName.parse`) fails at runtime with `INVALID_SIGNAL_NAME`, not at compile time — Blood's `@derive` model lets a deriver emit only the functions declared in its trait, so per-field generated accessors (`counter.count_ref()`) cannot be produced. Struct fields are still the single source for the initial JSON payload (`signals_from`).
 
 ```blood
 let s = datastar.html.Signals.new()
@@ -150,7 +152,7 @@ d.render()   // <div data-signals="{&quot;count&quot;:0,&quot;name&quot;:&quot;&
 
 `Sig` methods: `expr()` (`"$count"`), `name()`, `text_attr()`, `show_attr()`, `bind_attr()`, `indicator_attr()`, `set(js_expr)`; `signals_from(value)` emits `data-signals` from any `@derive(std.Json)` struct.
 
-Fail-fast contracts: `el(tag)` rejects non-lowercase/invalid tag names, `El.attr(attr)?` rejects any attribute string that is not `name="value"` (or boolean `name`) with no raw `"`/`<`/`>` in the value, `Signals.sig(name, json)?` rejects invalid names, duplicate declarations, and defaults that are not valid JSON, and `Sig.set(expr)?` rejects an empty expression.
+Fail-fast contracts: `el(tag)` rejects non-lowercase/invalid tag names, `El.attr(attr)?` accepts one or more space-separated `name="value"` (or boolean `name`) attributes — so multi-attribute `compat` helpers pass — and rejects anything malformed or containing a raw `"`/`<`/`>` in a value, `Signals.sig(name, json)?` rejects invalid names, duplicate declarations, and defaults that are not valid JSON, and `Sig.set(expr)?` rejects an empty expression.
 
 ### Lint help for agents
 
@@ -158,15 +160,15 @@ Fail-fast contracts: `el(tag)` rejects non-lowercase/invalid tag names, `El.attr
 
 ### `bloodstream` (`pkg/stream`) — typed signal frames for Blood-to-Blood UIs
 
-Workspace member for apps whose client is compiled from Blood (`pkg/ui.web`, Wasm) and whose server is Blood (`pkg/http`, SSE): one `@derive(std.Json)` struct on both ends, no attribute strings.
+Workspace member for apps whose client is compiled from Blood (`pkg/ui.web`, Wasm) and whose server is Blood (`pkg/http`, SSE): one `@derive(std.Json)` struct on both ends, no attribute strings. Scope: protocol only — `patch_signals`, `read_patch`, `encode_sse`; both fail fast with `WRONG_EVENT` for a non-`datastar-patch-signals` event. Transport attach (`pkg/http` `SseHub`, `pkg/ui.web` fetch reader) is not shipped here.
 
 ```blood
 let ev = bloodstream.patch_signals(Counter { count: 3, label: "hi" }, datastar.PatchSignalsOptions {})
 let back = bloodstream.read_patch<Counter>(ev)?
-let sse = bloodstream.encode_sse(ev)
+let sse = bloodstream.encode_sse(ev)?
 ```
 
-The root package stays `deps: []`, `caps: []`; the member depends only on `datastar`. Transport attach (`pkg/http` SSE hub, `pkg/ui.web` fetch reader) stays in the app.
+The root package stays `deps: []`, `caps: []`; the member depends only on `datastar`.
 
 ## Performance & Fail-Fast Inputs (v0.5.0)
 
@@ -215,7 +217,7 @@ Fail-fast additions so mistakes surface at the call site instead of as a silent 
 blood check && blood test && bandage --fail-on warn
 ```
 
-Runs across the workspace: `src/datastar_tests.blood` (all **20 official Datastar SDK ADR golden conformance test vectors**, typed builders, strict `SseWriter.try_*` validators, `compat` shims, `html` builder, fail-fast validators), `src/lint_tests.blood` (HTML/SSE/cross-reference rules, suppression policy, `PRO_ATTR` shim hints and `code_help`), and `pkg/stream/src/stream_tests.blood` (typed signal frames round-trip). `blood bench` runs `src/bench.blood`.
+Runs across the workspace: `src/datastar_tests.blood` (all **20 official Datastar SDK ADR golden conformance test vectors**, typed builders, strict `SseWriter.try_*` validators, `compat` shims, `html` builder, fail-fast validators, and a rendered page using every `compat` helper asserted lint-clean with `strict_pro: true`), `src/lint_tests.blood` (HTML/SSE/cross-reference rules, suppression policy, `PRO_ATTR` shim hints and `code_help`), and `pkg/stream/src/stream_tests.blood` (typed signal frames round-trip). `blood bench` runs `src/bench.blood`.
 
 ## License
 

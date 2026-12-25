@@ -13,7 +13,7 @@ test "typed signal patch round-trips through a signal event" {
     assert back == Counter { count: 3, label: "hi" }
 
     // And through the wire text
-    let sse = bloodstream.encode_sse(ev)
+    let sse = bloodstream.encode_sse(ev)?
     assert sse.contains("event: datastar-patch-signals")
     assert sse.contains("signals {\"count\":3")
 }
@@ -28,4 +28,15 @@ test "read_patch rejects the wrong event kind and empty payloads" {
     let r2: Result<Counter, datastar.DatastarError> = try { let v = bloodstream.read_patch<Counter>(empty)?; .Ok(v) } catch { e => .Err(e) }
     let ok2 = match r2 { .Ok(_) => true, .Err(_) => false }
     assert !ok2
+}
+
+test "encode_sse and wrong event kinds fail fast" {
+    let pe = datastar.patch_elements_sse_event("<div id=\"a\"></div>", datastar.PatchElementsOptions {})
+    let r: Result<str, datastar.DatastarError> = try { let s = bloodstream.encode_sse(pe)?; .Ok(s) } catch { e => .Err(e) }
+    let ok = match r { .Ok(_) => true, .Err(e) => e.code == "WRONG_EVENT" }
+    assert ok
+
+    let r2: Result<Counter, datastar.DatastarError> = try { let v = bloodstream.read_patch<Counter>(pe)?; .Ok(v) } catch { e => .Err(e) }
+    let code2 = match r2 { .Ok(_) => "", .Err(e) => e.code.clone() }
+    assert code2 == "WRONG_EVENT"
 }

@@ -422,3 +422,44 @@ test "fail-fast validators reject malformed input" {
     assert !datastar.is_json_object("[1,2]")
     assert !datastar.is_json_object("null")
 }
+
+test "compat and html output stays lint-clean under strict_pro" {
+    let s = datastar.html.Signals.new()
+    let count = s.sig("count", "0")?
+    let name = s.sig("name", "\"\"")?
+    let page = s.sig("page", "\"/\"")?
+    let cn = datastar.SignalName.parse("count")?
+    let nm = datastar.SignalName.parse("name")?
+
+    let d = datastar.html.el("div")?
+    d.attr(s.attr())?
+    d.attr(count.text_attr())?
+    let inp = datastar.html.el("input")?
+    inp.attr(name.bind_attr())?
+    inp.attr("type=\"text\"")?
+    d.attr(datastar.compat.persist_signal(cn, "counter")?)?
+    d.attr(datastar.compat.query_string_signal(cn, "count")?)?
+    d.attr(datastar.compat.replace_url(page.expr())?)?
+    d.attr(datastar.compat.replace_url_once("/home")?)?
+    d.attr(datastar.compat.scroll_into_view())?
+    d.attr(datastar.compat.scroll_into_view_smooth())?
+    d.attr(datastar.compat.match_media_signal(cn, "(min-width: 48rem)")?)?
+    d.attr(datastar.compat.view_transition("hero")?)?
+    d.attr(datastar.compat.on_raf(count.expr())?)?
+    d.attr(datastar.compat.on_resize(count.expr())?)?
+    d.attr(datastar.compat.animate_style("opacity", count.expr(), 250)?)?
+    d.attr(datastar.compat.custom_validity(count.expr())?)?
+    d.attr(datastar.compat.persist(cn)?)?
+    let btn = datastar.html.el("button")?
+    let pc = datastar.compat.clipboard(count.expr())?
+    let fv = datastar.compat.fit(count.expr(), 0, 10, 0, 100)?
+    btn.attr(datastar.attr_on_click("${pc}; ${fv}"))?
+    btn.text("+")
+    d.child(btn)
+    d.child(inp)
+    let html = d.render()
+
+    let cfg = datastar.lint.LintConfig { strict_pro: true, ..datastar.lint.LintConfig {} }
+    let fs = datastar.lint.lint_html(html, cfg)
+    assert fs.is_empty()
+}
