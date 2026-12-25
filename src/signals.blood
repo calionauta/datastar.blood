@@ -57,10 +57,10 @@ pub fn query_param(query: str, key: str) -> Option<str> {
     .None
 }
 
-/// Returns true when the `Datastar-Request` header equals `"true"`.
+/// Returns true when the `Datastar-Request` header equals `"true"` (case-insensitive).
 pub fn is_datastar_request_header(header_val: Option<str>) -> bool {
     match header_val {
-        .Some(v) => v.trim() == "true"
+        .Some(v) => ascii_lower(v.trim()) == "true"
         .None => false
     }
 }

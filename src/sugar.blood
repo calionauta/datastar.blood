@@ -10,6 +10,16 @@ pub fn sse_headers() -> Vec<(str, str)> {
     ]
 }
 
+/// Standard SSE response headers with `no-transform` for safe use behind compression middlewares.
+pub fn sse_headers_no_transform() -> Vec<(str, str)> {
+    [
+        ("Content-Type", SSE_CONTENT_TYPE),
+        ("Cache-Control", CACHE_CONTROL_NO_CACHE_NO_TRANSFORM),
+        ("Connection", CONNECTION_KEEP_ALIVE),
+        ("X-Accel-Buffering", X_ACCEL_BUFFERING_NO),
+    ]
+}
+
 /// Recommended static response headers when serving the embedded `datastar_js()` bundle.
 pub fn script_headers() -> Vec<(str, str)> {
     [
@@ -17,6 +27,17 @@ pub fn script_headers() -> Vec<(str, str)> {
         ("Cache-Control", "public, max-age=3600"),
         ("ETag", "\"datastar-v$DATASTAR_VERSION\""),
     ]
+}
+
+/// Returns true iff `path` is a safe same-origin relative path (single leading `/`,
+/// no `//`, no `\`, and no ASCII control/space/DEL bytes).
+pub fn is_local_path(path: str) -> bool {
+    if !path.starts_with("/") || path.starts_with("//") { return false }
+    let raw = std.bytes.of_str(path)
+    for b in raw.view_of() {
+        if b == '\\' || b <= ' ' || b >= 127 { return false }
+    }
+    true
 }
 
 priv fn escape_js_single(s: str) -> str {
@@ -40,6 +61,21 @@ priv fn escape_js_single(s: str) -> str {
 pub fn SseWriter.redirect(mut w: SseWriter, url: str) {
     let escaped = escape_js_single(url)
     w.execute_script("setTimeout(() => { window.location = '$escaped' })", ExecuteScriptOptions {})
+}
+
+/// Redirect the browser to a validated same-origin path; falls back to `/` if invalid.
+pub fn SseWriter.redirect_local(mut w: SseWriter, path: str) {
+    let safe_target = if is_local_path(path) { path.clone() } else { "/" }
+    let escaped = escape_js_single(safe_target)
+    w.execute_script("setTimeout(() => { window.location.assign('$escaped') })", ExecuteScriptOptions {})
+}
+
+/// Strict same-origin redirect: fails with `DatastarError.invalid_redirect` on unsafe targets.
+pub fn SseWriter.try_redirect_local(mut w: SseWriter, path: str) fails { DatastarError } {
+    if !is_local_path(path) {
+        fail DatastarError.invalid_redirect("redirect target '$path' is not a safe local path")
+    }
+    w.redirect_local(path)
 }
 
 /// Replace the current browser URL without reloading via `history.replaceState`.

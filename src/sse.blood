@@ -42,13 +42,51 @@ pub struct DispatchCustomEventOptions {
     pub retry_duration_ms: i64 = 1000,
 }
 
+/// Pure framework-agnostic SSE event matching `http.SseFrame` / `hyper.Event`.
+@derive(Eq, Show)
+pub struct SseEvent {
+    pub event: str,
+    pub id: str = "",
+    pub retry_ms: i64 = 0,
+    pub data: str,
+}
+
 /// Framework-agnostic SSE event generator conforming 1:1 to `starfederation/datastar/sdk/ADR.md`.
 pub struct SseWriter {
     priv buf: std.text.Builder,
+    priv events_buf: Vec<SseEvent>,
 }
 
 pub fn SseWriter.new() -> SseWriter {
-    SseWriter { buf: std.text.Builder.new() }
+    SseWriter { buf: std.text.Builder.new(), events_buf: [] }
+}
+
+priv fn one_line(s: str) -> str {
+    let raw = std.bytes.of_str(s)
+    let out = std.bytes.Bytes.new()
+    for b in raw.view_of() {
+        if b == '\r' || b == '\n' || b == '\0' {
+            out.push_byte(' ')
+        } else {
+            out.push_byte(b)
+        }
+    }
+    let tb = std.text.Builder.new()
+    tb.push_utf8_lossy(out.view_of())
+    tb.finish()
+}
+
+priv fn strip_id_ctrl(s: str) -> str {
+    let raw = std.bytes.of_str(s)
+    let out = std.bytes.Bytes.new()
+    for b in raw.view_of() {
+        if b != '\r' && b != '\n' && b != '\0' {
+            out.push_byte(b)
+        }
+    }
+    let tb = std.text.Builder.new()
+    tb.push_utf8_lossy(out.view_of())
+    tb.finish()
 }
 
 priv fn strip_cr(line: str) -> str {
@@ -116,24 +154,41 @@ priv fn build_nested_null(parts: Vec<str>, idx: u64) -> str {
 /// 4. `data: LINE\n` for each data line
 /// 5. `\n`
 pub fn SseWriter.send(mut w: SseWriter, event_type: EventType, data_lines: Vec<str>, opts: SseEventOptions) {
-    w.buf.push_str("event: ${event_type.as_str()}\n")
-    if !opts.event_id.is_empty() {
-        w.buf.push_str("id: ${opts.event_id}\n")
+    let ev_name = event_type.as_str()
+    let clean_id = strip_id_ctrl(opts.event_id)
+    let retry_out: i64 = if opts.retry_duration_ms > 0 && opts.retry_duration_ms != DEFAULT_RETRY_DURATION_MS {
+        opts.retry_duration_ms
+    } else {
+        0
     }
-    if opts.retry_duration_ms > 0 && opts.retry_duration_ms != DEFAULT_RETRY_DURATION_MS {
-        w.buf.push_str("retry: ${opts.retry_duration_ms}\n")
+    w.buf.push_str("event: $ev_name\n")
+    if !clean_id.is_empty() {
+        w.buf.push_str("id: $clean_id\n")
     }
-    for line in data_lines {
+    if retry_out > 0 {
+        w.buf.push_str("retry: $retry_out\n")
+    }
+    let data_buf = std.text.Builder.new()
+    for i in 0..data_lines.len() {
+        let line = data_lines[i]
         w.buf.push_str("data: $line\n")
+        if i > 0 { data_buf.push_byte('\n') }
+        data_buf.push_str(line)
     }
     w.buf.push_str("\n")
+    w.events_buf.push(SseEvent {
+        event: ev_name.clone(),
+        id: clean_id,
+        retry_ms: retry_out,
+        data: data_buf.finish(),
+    })
 }
 
 /// Emit a `datastar-patch-elements` SSE event with only non-default options.
 pub fn SseWriter.patch_elements(mut w: SseWriter, elements: str, opts: PatchElementsOptions) {
     let lines: Vec<str> = []
     if !opts.selector.is_empty() {
-        lines.push("selector ${opts.selector}")
+        lines.push("selector ${one_line(opts.selector)}")
     }
     let mode_s = opts.mode.as_str()
     if mode_s != "outer" {
@@ -142,7 +197,7 @@ pub fn SseWriter.patch_elements(mut w: SseWriter, elements: str, opts: PatchElem
     if opts.use_view_transition {
         lines.push("useViewTransition true")
         if !opts.view_transition_selector.is_empty() {
-            lines.push("viewTransitionSelector ${opts.view_transition_selector}")
+            lines.push("viewTransitionSelector ${one_line(opts.view_transition_selector)}")
         }
     }
     let ns_s = opts.ns.as_str()
@@ -253,7 +308,8 @@ pub fn SseWriter.execute_script(mut w: SseWriter, script: str, opts: ExecuteScri
     if opts.auto_remove {
         tag.push_str(" data-effect=\"el.remove()\"")
     }
-    tag.push_str(">$script</script>")
+    let safe_script = script.replace("</", "<\\/")
+    tag.push_str(">$safe_script</script>")
     w.patch_elements(tag.finish(), PatchElementsOptions {
         selector: "body",
         mode: .Append,
@@ -356,6 +412,25 @@ pub fn SseWriter.retry_ms(mut w: SseWriter, ms: i64) {
     w.buf.push_str("retry: $ms\n\n")
 }
 
+/// Return a copy of the accumulated structured SSE events (for `http.SseHub` / `hyper.Event`).
+pub fn SseWriter.events(w: SseWriter) -> Vec<SseEvent> {
+    let out: Vec<SseEvent> = []
+    for ev in w.events_buf {
+        out.push(SseEvent {
+            event: ev.event.clone(),
+            id: ev.id.clone(),
+            retry_ms: ev.retry_ms,
+            data: ev.data.clone(),
+        })
+    }
+    out
+}
+
+/// Consume the writer and return accumulated structured SSE events (for `http.SseHub` / `hyper.Event`).
+pub fn SseWriter.into_events(move w: SseWriter) -> Vec<SseEvent> {
+    w.events_buf
+}
+
 /// Consume the writer and return the complete SSE payload string.
 pub fn SseWriter.finish(move w: SseWriter) -> str {
     w.buf.finish()
@@ -385,4 +460,28 @@ pub fn execute_script_event(script: str, opts: ExecuteScriptOptions) -> str {
     let w = SseWriter.new()
     w.execute_script(script, opts)
     w.finish()
+}
+
+pub fn patch_elements_sse_event(elements: str, opts: PatchElementsOptions) -> SseEvent {
+    let w = SseWriter.new()
+    w.patch_elements(elements, opts)
+    w.into_events()[0].clone()
+}
+
+pub fn patch_signals_sse_event(signals_json: str, opts: PatchSignalsOptions) -> SseEvent {
+    let w = SseWriter.new()
+    w.patch_signals(signals_json, opts)
+    w.into_events()[0].clone()
+}
+
+pub fn remove_elements_sse_event(selector: str, opts: SseEventOptions) -> SseEvent {
+    let w = SseWriter.new()
+    w.remove_elements(selector, opts)
+    w.into_events()[0].clone()
+}
+
+pub fn execute_script_sse_event(script: str, opts: ExecuteScriptOptions) -> SseEvent {
+    let w = SseWriter.new()
+    w.execute_script(script, opts)
+    w.into_events()[0].clone()
 }

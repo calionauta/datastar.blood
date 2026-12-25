@@ -5,7 +5,7 @@ A zero-dependency, pure-Blood (`caps: []`, `deps: []`) **Datastar v1 SDK** confo
 ## Installation
 
 ```sh
-blood pkg add github:calionauta/datastar.blood@v0.2.0 --name datastar
+blood pkg add github:calionauta/datastar.blood@v0.3.0 --name datastar
 blood pkg lock
 ```
 
@@ -14,7 +14,7 @@ Or in `package.blood`:
 ```blood
 Dep {
     name: "datastar"
-    source: .Git { url: "https://github.com/calionauta/datastar.blood.git", tag: "v0.2.0" }
+    source: .Git { url: "https://github.com/calionauta/datastar.blood.git", tag: "v0.3.0" }
     caps: []
 }
 ```
@@ -50,6 +50,15 @@ fn handle_increment(method: str, query: str, body: str) -> http.Response {
 ```
 
 For strict Content Security Policies without `'unsafe-eval'`, add `datastar.csp_nonce_attr(nonce)` to your `<html>` tag to activate Datastar v1.0.5's built-in inline `<script>` compiler.
+
+## Live Streams & Security Hardening (v0.3.0)
+
+- **`SseEvent` + `SseWriter.events()` / `SseWriter.into_events()`**: pure framework-agnostic events (`{ event, id, retry_ms, data }`) for pushing Datastar patches directly into `http.SseHub.publish` / `hyper.publish` while keeping `deps: []`, `caps: []`. Standalone helpers: `patch_elements_sse_event`, `patch_signals_sse_event`, `remove_elements_sse_event`, `execute_script_sse_event`.
+- **Script breakout escaping**: `execute_script` escapes `</` → `<\/` inside the JS body so embedded strings cannot close `<script>`.
+- **SSE line-injection sanitization**: `selector`, `view_transition_selector`, and `event_id` strip/flatten `\r`, `\n`, and `\0`.
+- **Same-origin redirect validation**: `is_local_path(path)`, `SseWriter.redirect_local(path)` (falls back to `/`), and `SseWriter.try_redirect_local(path)` (fails with `INVALID_REDIRECT`).
+- **Compression-safe headers**: `CACHE_CONTROL_NO_CACHE_NO_TRANSFORM` and `sse_headers_no_transform()` for safe use behind compression middlewares.
+- **Case-insensitive `Datastar-Request` header check**: `is_datastar_request_header` now accepts `"true"`, `"TRUE"`, etc.
 
 ## AI-Friendly Errors & Typed Builders (v0.2.0)
 

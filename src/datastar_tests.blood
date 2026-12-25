@@ -219,4 +219,76 @@ test "sugar helpers: headers, redirect, replace_url, console, custom event, acti
     assert datastar.patch_sse("/d") == "@patch('/d')"
     assert datastar.delete_sse("/e") == "@delete('/e')"
     assert datastar.csp_nonce_attr("abc123") == "data-nonce=\"abc123\""
+    assert datastar.sse_headers_no_transform().len() == 4
+}
+
+test "v0.3: structured SseEvent, into_events, script escaping, and injection guards" {
+    let w = datastar.SseWriter.new()
+    w.patch_elements("<div id=\"card\">A\nB</div>", datastar.PatchElementsOptions {
+        selector: "#slot\nmode remove",
+        mode: .Inner,
+        event_id: "ev-1\r\ninjected",
+        retry_duration_ms: 2500,
+    })
+    w.patch_signals("{\"ok\":true}", datastar.PatchSignalsOptions { only_if_missing: true })
+    w.execute_script("const x = '</script><img src=x>';", datastar.ExecuteScriptOptions {})
+
+    let evs_copy = w.events()
+    assert evs_copy.len() == 3
+    let evs = w.into_events()
+    assert evs.len() == 3
+
+    // Event 0: sanitized selector & event_id, multiline data preserved with \n
+    assert evs[0].event == "datastar-patch-elements"
+    assert evs[0].id == "ev-1injected"
+    assert evs[0].retry_ms == 2500
+    assert evs[0].data == "selector #slot mode remove\nmode inner\nelements <div id=\"card\">A\nelements B</div>"
+
+    // Event 1: patch signals
+    assert evs[1].event == "datastar-patch-signals"
+    assert evs[1].id == ""
+    assert evs[1].retry_ms == 0
+    assert evs[1].data == "onlyIfMissing true\nsignals {\"ok\":true}"
+
+    // Event 2: </ escaped to <\/ inside script body
+    assert evs[2].event == "datastar-patch-elements"
+    assert evs[2].data.contains("<\\/script>")
+    assert !evs[2].data.contains("'</script>")
+
+    // Standalone *_sse_event helpers
+    let se = datastar.patch_signals_sse_event("{\"n\":1}", datastar.PatchSignalsOptions {})
+    assert se.event == "datastar-patch-signals"
+    assert se.data == "signals {\"n\":1}"
+    let re = datastar.remove_elements_sse_event("#old", datastar.SseEventOptions {})
+    assert re.data == "selector #old\nmode remove"
+    let xe = datastar.execute_script_sse_event("let a = '</script>';", datastar.ExecuteScriptOptions {})
+    assert xe.data.contains("<\\/script>")
+
+    // Case-insensitive Datastar-Request header
+    assert datastar.is_datastar_request_header(.Some("TRUE"))
+    assert datastar.is_datastar_request_header(.Some(" True "))
+}
+
+test "v0.3: local redirect safety validation" {
+    assert datastar.is_local_path("/")
+    assert datastar.is_local_path("/vault?tab=people")
+    assert !datastar.is_local_path("")
+    assert !datastar.is_local_path("//evil.com")
+    assert !datastar.is_local_path("/\\evil.com")
+    assert !datastar.is_local_path("https://evil.com")
+    assert !datastar.is_local_path("/ok\nbad")
+    assert !datastar.is_local_path("/with space")
+
+    let w = datastar.SseWriter.new()
+    w.redirect_local("/vault?ok=1")
+    w.redirect_local("//evil.com/phish")
+    let out = w.finish()
+    assert out.contains("window.location.assign('/vault?ok=1')")
+    assert out.contains("window.location.assign('/')")
+    assert !out.contains("evil.com")
+
+    let w2 = datastar.SseWriter.new()
+    w2.try_redirect_local("/room?code=abc")?
+    let bad: Option<()> = try { w2.try_redirect_local("//evil.com")? }
+    assert bad is .None
 }
