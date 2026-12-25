@@ -40,7 +40,7 @@ pub fn is_local_path(path: str) -> bool {
     true
 }
 
-priv fn escape_js_single(s: str) -> str {
+pub fn escape_js_single(s: str) -> str {
     let raw = std.bytes.of_str(s)
     let bytes = raw.view_of()
     let b = std.text.Builder.new()

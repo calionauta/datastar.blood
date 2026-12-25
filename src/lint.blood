@@ -52,36 +52,10 @@ pub fn Finding.new(code: str, severity: Severity, line: i64, col: i64, message: 
 
 /// All known `datastar.lint` diagnostic codes.
 pub fn is_known_code(code: str) -> bool {
-    match code {
-        "UNKNOWN_ATTR"
-        | "UNKNOWN_ATTR_TYPO"
-        | "KEY_NOT_ALLOWED"
-        | "INVALID_MODIFIER"
-        | "PRO_ATTR"
-        | "FOREIGN_ATTR"
-        | "INLINE_JS_HANDLER"
-        | "ON_INIT_NO_EVENT"
-        | "ON_LOAD_NO_EVENT"
-        | "ON_DOM_CONTENT_LOADED_NO_EVENT"
-        | "ON_RESIZE_NO_EVENT"
-        | "ON_HASHCHANGE_NO_EVENT"
-        | "PATCH_ELEMENTS_NO_ID"
-        | "PATCH_ELEMENTS_NO_TARGET"
-        | "PATCH_SELECTOR_EMPTY"
-        | "PATCH_SIGNALS_NOT_OBJECT"
-        | "EXECUTE_SCRIPT_EMPTY"
-        | "BIND_NO_NAME"
-        | "BIND_NON_FORM"
-        | "FORM_SUBMIT_MISSING"
-        | "INDICATOR_AFTER_INIT"
-        | "CROSSREF_ORPHAN_SELECTOR"
-        | "CLIENT_BOUND_SIGNAL_WRITTEN"
-        | "SUPPRESS_BLOCKED"
-        | "SUPPRESS_NO_REASON"
-        | "SUPPRESS_UNKNOWN_CODE"
-        | "SUPPRESS_UNUSED" => true
-        _ => false
+    for c in known_codes() {
+        if c == code { return true }
     }
+    false
 }
 
 /// Codes whose silent failure mode makes suppression forbidden by default.
@@ -246,7 +220,7 @@ pub fn findings_to_json(findings: Vec<Finding>) -> str {
     for i in 0..findings.len() {
         if i > 0 { b.push_byte(',') }
         let f = findings[i]
-        b.push_str("{\"code\":${esc_json_str(f.code)},\"severity\":${esc_json_str(f.severity.as_str())},\"line\":${f.line},\"col\":${f.col},\"message\":${esc_json_str(f.message)},\"fix\":${esc_json_str(f.fix)}}")
+        b.push_str("{\"code\":${esc_json_str(f.code)},\"severity\":${esc_json_str(f.severity.as_str())},\"line\":${f.line},\"col\":${f.col},\"message\":${esc_json_str(f.message)},\"fix\":${esc_json_str(f.fix)},\"help\":${esc_json_str(code_help(f.code))}}")
     }
     b.push_byte(']')
     b.finish()

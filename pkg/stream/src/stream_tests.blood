@@ -1,0 +1,31 @@
+namespace bloodstream.tests
+
+@derive(std.Json, Eq)
+struct Counter {
+    count: i64,
+    label: str,
+}
+
+test "typed signal patch round-trips through a signal event" {
+    let ev = bloodstream.patch_signals(Counter { count: 3, label: "hi" }, datastar.PatchSignalsOptions {})
+    assert ev.event == "datastar-patch-signals"
+    let back = bloodstream.read_patch<Counter>(ev)?
+    assert back == Counter { count: 3, label: "hi" }
+
+    // And through the wire text
+    let sse = bloodstream.encode_sse(ev)
+    assert sse.contains("event: datastar-patch-signals")
+    assert sse.contains("signals {\"count\":3")
+}
+
+test "read_patch rejects the wrong event kind and empty payloads" {
+    let ev = datastar.patch_elements_sse_event("<div id=\"a\"></div>", datastar.PatchElementsOptions {})
+    let r1: Result<Counter, datastar.DatastarError> = try { let v = bloodstream.read_patch<Counter>(ev)?; .Ok(v) } catch { e => .Err(e) }
+    let ok1 = match r1 { .Ok(_) => true, .Err(_) => false }
+    assert !ok1
+
+    let empty = datastar.patch_signals_sse_event("", datastar.PatchSignalsOptions {})
+    let r2: Result<Counter, datastar.DatastarError> = try { let v = bloodstream.read_patch<Counter>(empty)?; .Ok(v) } catch { e => .Err(e) }
+    let ok2 = match r2 { .Ok(_) => true, .Err(_) => false }
+    assert !ok2
+}

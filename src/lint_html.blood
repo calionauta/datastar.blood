@@ -53,6 +53,14 @@ priv fn is_name_char(b: u8) -> bool {
     !is_ws(b) && b != '=' && b != '>' && b != '/' && b != '<'
 }
 
+priv fn skip_to_gt(bytes: [u8], mut i: u64, n: u64, mut line: i64, mut col: i64) {
+    while i < n && bytes[i] != '>' {
+        if bytes[i] == '\n' { line += 1; col = 1 } else { col += 1 }
+        i += 1
+    }
+    if i < n { i += 1; col += 1 }
+}
+
 priv fn slice_str(bytes: [u8], start: u64, end: u64) -> str {
     let tb = std.text.Builder.new()
     if end > start {
@@ -136,6 +144,15 @@ priv fn is_pro_attr(base: str) -> bool {
         | "view-transition" => true
         _ => false
     }
+}
+
+/// Pro-only `@action(` call inside an expression, if any.
+priv fn find_pro_action(expr: str) -> Option<str> {
+    let names: [str; 3] = ["clipboard", "fit", "intl"]
+    for n in names {
+        if expr.contains("@$n(") { return .Some(n.clone()) }
+    }
+    .None
 }
 
 priv fn is_key_denied_attr(base: str) -> bool {
@@ -279,6 +296,7 @@ priv fn split_datastar_attr(after_data: str) -> (str, str, Vec<str>) {
     (base, key, move mods)
 }
 
+// bandage-ignore-next-line high-complexity -- single-pass HTML scanner keeps byte offset and line/column state together
 priv fn scan_html(html: str, cfg: LintConfig, run_rules: bool) -> (Vec<Finding>, HtmlSymbols) {
     let raw = std.bytes.of_str(html)
     let bytes = raw.view_of()
@@ -344,21 +362,13 @@ priv fn scan_html(html: str, cfg: LintConfig, run_rules: bool) -> (Vec<Finding>,
                 form_has_bind = false
                 form_has_submit = false
             }
-            while i < n && bytes[i] != '>' {
-                if bytes[i] == '\n' { line += 1; col = 1 } else { col += 1 }
-                i += 1
-            }
-            if i < n { i += 1; col += 1 }
+            skip_to_gt(bytes, mut i, n, mut line, mut col)
             continue
         }
 
         // Declaration <!DOCTYPE ...> or <?...?>
         if i + 1 < n && (bytes[i + 1] == '!' || bytes[i + 1] == '?') {
-            while i < n && bytes[i] != '>' {
-                if bytes[i] == '\n' { line += 1; col = 1 } else { col += 1 }
-                i += 1
-            }
-            if i < n { i += 1; col += 1 }
+            skip_to_gt(bytes, mut i, n, mut line, mut col)
             continue
         }
 
@@ -483,13 +493,30 @@ priv fn scan_html(html: str, cfg: LintConfig, run_rules: bool) -> (Vec<Finding>,
                     // Check unknown / typo / pro attributes
                     if is_pro_attr(base) {
                         let sev = if cfg.strict_pro { Severity.Error } else { Severity.Warning }
+                        let fix = match datastar.compat.shim_hint(base) {
+                            .Some(h) => "Pro-only attribute; use ${h} (free attributes, see datastar.lint.code_help(\"PRO_ATTR\"))"
+                            .None => "Pro-only attribute; replace with free Datastar attributes (see datastar.lint.code_help(\"PRO_ATTR\"))"
+                        }
                         findings.push(Finding.new(
                             "PRO_ATTR",
                             sev,
                             a.line,
                             a.col,
                             "attribute '${a.name}' requires Datastar Pro",
-                            "Use the Datastar Pro bundle or replace with a core attribute",
+                            fix,
+                        ))
+                    } else if find_pro_action(a.value) is .Some(act) {
+                        let fix = match datastar.compat.pro_action_hint(act) {
+                            .Some(h) => "Pro-only action '@$act'; use ${h} (see datastar.lint.code_help(\"PRO_ATTR\"))"
+                            .None => "Pro-only action '@$act'; replace with a plain JS expression"
+                        }
+                        findings.push(Finding.new(
+                            "PRO_ATTR",
+                            if cfg.strict_pro { Severity.Error } else { Severity.Warning },
+                            a.line,
+                            a.col,
+                            "expression uses Datastar Pro action '@$act'",
+                            fix,
                         ))
                     } else if !is_core_attr(base) && !contains_str(cfg.allowed_data_attrs, lower_name) {
                         match suggest_typo(base) {

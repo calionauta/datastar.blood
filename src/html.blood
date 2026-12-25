@@ -1,0 +1,184 @@
+namespace datastar.html
+
+// Typed HTML builder: signal names travel as `Sig` values, never as raw strings
+// inside expressions, so a signal that was not declared cannot be referenced.
+// `Signals.attr()` emits `data-signals` from the same handles the markup uses,
+// keeping declaration and bindings in sync by construction.
+
+/// Validated handle to one declared Datastar signal.
+pub struct Sig {
+    priv name: datastar.SignalName,
+}
+
+pub fn Sig.parse(name: str) -> Sig fails { datastar.DatastarError } {
+    Sig { name: datastar.SignalName.parse(name)? }
+}
+
+pub fn Sig.name(s: Sig) -> str {
+    s.name.as_str()
+}
+
+/// JS expression reading the signal (`"$count"`).
+pub fn Sig.expr(s: Sig) -> str {
+    s.name.ref_expr()
+}
+
+/// `data-text="$name"`.
+pub fn Sig.text_attr(s: Sig) -> str {
+    datastar.attr_text(s.expr())
+}
+
+/// `data-show="$name"`.
+pub fn Sig.show_attr(s: Sig) -> str {
+    datastar.attr_show(s.expr())
+}
+
+/// `data-bind="name"` (two-way form binding).
+pub fn Sig.bind_attr(s: Sig) -> str {
+    datastar.attr_bind(s.name.clone())
+}
+
+/// `data-indicator="name"`.
+pub fn Sig.indicator_attr(s: Sig) -> str {
+    datastar.attr_indicator(s.name.clone())
+}
+
+/// Assignment expression writing the signal (`"$count = 1"`), for `data-on:*`.
+pub fn Sig.set(s: Sig, js_expr: str) -> str {
+    "${s.expr()} = $js_expr"
+}
+
+/// Collector of the signals a page declares; emits one consistent `data-signals` attribute.
+pub struct Signals {
+    priv pairs: Vec<(str, str)>,
+}
+
+pub fn Signals.new() -> Signals {
+    Signals { pairs: [] }
+}
+
+/// Declare `name` with a JSON default literal (`"0"`, `"\"\""`, `"false"`, `"[]"`).
+/// Declaring the same name twice keeps the first default.
+pub fn Signals.sig(mut s: Signals, name: str, default_json: str) -> Sig fails { datastar.DatastarError } {
+    let sig = Sig.parse(name)?
+    let present = false
+    for p in s.pairs {
+        if p.0 == sig.name() { present = true; break }
+    }
+    if !present {
+        s.pairs.push((sig.name(), default_json.trim().clone()))
+    }
+    move sig
+}
+
+/// `data-signals="{\"a\":0,\"b\":\"\"}"` built from every declared signal.
+pub fn Signals.attr(s: Signals) -> str {
+    let b = std.text.Builder.new()
+    b.push_byte('{')
+    let first = true
+    for p in s.pairs {
+        if !first { b.push_byte(',') }
+        first = false
+        b.push_str("\"${p.0}\":${p.1}")
+    }
+    b.push_byte('}')
+    datastar.attr_signals(b.finish())
+}
+
+/// `data-signals` seeded from a `@derive(std.Json)` struct (typed by the compiler).
+pub fn signals_from<T: std.Json>(value: T) -> str {
+    datastar.attr_signals(std.json.encode<T>(value))
+}
+
+priv fn is_tag_char(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'
+}
+
+/// Start an element builder. Tag must be a lowercase HTML name (`div`, `my-widget`).
+pub fn el(tag: str) -> El fails { datastar.DatastarError } {
+    let raw = std.bytes.of_str(tag)
+    let v = raw.view_of()
+    if v.len() == 0 || v.len() > 32 || !(v[0] >= 'a' && v[0] <= 'z') {
+        fail datastar.DatastarError.invalid_element_id("invalid HTML tag name '$tag'")
+    }
+    for c in v {
+        if !is_tag_char(c) {
+            fail datastar.DatastarError.invalid_element_id("invalid HTML tag name '$tag'")
+        }
+    }
+    El { tag: tag.clone(), attrs: [], kids: [] }
+}
+
+priv fn is_void_tag(tag: str) -> bool {
+    match tag {
+        "area" | "base" | "br" | "col" | "embed" | "hr" | "img" | "input"
+        | "link" | "meta" | "param" | "source" | "track" | "wbr" => true
+        _ => false
+    }
+}
+
+fn escape_text_into(mut b: std.text.Builder, s: str) {
+    let raw = std.bytes.of_str(s)
+    for c in raw.view_of() {
+        match c {
+            '&' => b.push_str("&amp;")
+            '<' => b.push_str("&lt;")
+            '>' => b.push_str("&gt;")
+            _ => b.push_byte(c)
+        }
+    }
+}
+
+/// Minimal HTML element builder. Attrs are the strings produced by `datastar.attr_*`
+/// and `datastar.compat.*` helpers; text children are escaped, `raw` is trusted markup.
+pub struct El {
+    priv tag: str,
+    priv attrs: Vec<str>,
+    priv kids: Vec<str>,
+}
+
+/// Add one pre-rendered attribute string (ignored when empty).
+pub fn El.attr(mut e: El, attr: str) {
+    if !attr.trim().is_empty() {
+        e.attrs.push(attr.clone())
+    }
+}
+
+/// Escape and append a text child.
+pub fn El.text(mut e: El, t: str) {
+    let b = std.text.Builder.new()
+    escape_text_into(mut b, t)
+    e.kids.push(b.finish())
+}
+
+/// Append trusted child markup verbatim.
+pub fn El.raw(mut e: El, html: str) {
+    e.kids.push(html.clone())
+}
+
+/// Append a nested element rendered to HTML.
+pub fn El.child(mut e: El, c: El) {
+    e.kids.push(c.render())
+}
+
+/// Render the element to HTML.
+pub fn El.render(e: El) -> str {
+    let b = std.text.Builder.new()
+    b.push_byte('<')
+    b.push_str(e.tag)
+    for a in e.attrs {
+        b.push_byte(' ')
+        b.push_str(a)
+    }
+    b.push_byte('>')
+    if is_void_tag(e.tag) {
+        return b.finish()
+    }
+    for k in e.kids {
+        b.push_str(k)
+    }
+    b.push_str("</")
+    b.push_str(e.tag)
+    b.push_byte('>')
+    b.finish()
+}

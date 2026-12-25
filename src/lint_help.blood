@@ -1,0 +1,95 @@
+namespace datastar.lint
+
+/// Every diagnostic code `datastar.lint` can emit.
+pub fn known_codes() -> Vec<str> {
+    [
+        "UNKNOWN_ATTR",
+        "UNKNOWN_ATTR_TYPO",
+        "KEY_NOT_ALLOWED",
+        "INVALID_MODIFIER",
+        "PRO_ATTR",
+        "FOREIGN_ATTR",
+        "INLINE_JS_HANDLER",
+        "ON_INIT_NO_EVENT",
+        "ON_LOAD_NO_EVENT",
+        "ON_DOM_CONTENT_LOADED_NO_EVENT",
+        "ON_RESIZE_NO_EVENT",
+        "ON_HASHCHANGE_NO_EVENT",
+        "PATCH_ELEMENTS_NO_ID",
+        "PATCH_ELEMENTS_NO_TARGET",
+        "PATCH_SELECTOR_EMPTY",
+        "PATCH_SIGNALS_NOT_OBJECT",
+        "EXECUTE_SCRIPT_EMPTY",
+        "BIND_NO_NAME",
+        "BIND_NON_FORM",
+        "FORM_SUBMIT_MISSING",
+        "INDICATOR_AFTER_INIT",
+        "CROSSREF_ORPHAN_SELECTOR",
+        "CLIENT_BOUND_SIGNAL_WRITTEN",
+        "SUPPRESS_BLOCKED",
+        "SUPPRESS_NO_REASON",
+        "SUPPRESS_UNKNOWN_CODE",
+        "SUPPRESS_UNUSED",
+    ]
+}
+
+/// One-paragraph explanation + fix for a diagnostic code (for humans and LLM agents).
+pub fn code_help(code: str) -> str {
+    match code {
+        "UNKNOWN_ATTR" =>
+            "UNKNOWN_ATTR: a data-* attribute is not a core Datastar attribute. If it is Datastar, it is misspelled; if it is your own data attribute, add it to LintConfig.allowed_data_attrs."
+        "UNKNOWN_ATTR_TYPO" =>
+            "UNKNOWN_ATTR_TYPO: a data-* attribute is one edit away from a core Datastar attribute. Datastar ignores unknown attributes silently, so rename it to the suggested core attribute."
+        "KEY_NOT_ALLOWED" =>
+            "KEY_NOT_ALLOWED: this core attribute does not take a :key argument. Drop the key or use the attribute whose key is meaningful (data-class/slot, data-style:prop, data-on:event)."
+        "INVALID_MODIFIER" =>
+            "INVALID_MODIFIER: a __modifier on a data-on:* attribute is not supported. Use a listed modifier (__once, __passive, __capture, __prevent, __stop, __outside, __window, __document, __delay.Nms, __debounce.Nms, __throttle.Nms)."
+        "PRO_ATTR" =>
+            "PRO_ATTR: the markup uses a Datastar Pro attribute or @action (paid bundle, not shipped here). Free fix: use the datastar.compat shim, which emits core attributes plus plain JS and works with the MIT datastar.js bundle. Shim map: data-persist -> datastar.compat.persist_signal(sig, key); data-query-string -> datastar.compat.query_string_signal(sig, param); data-replace-url -> datastar.compat.replace_url(expr); data-scroll-into-view -> datastar.compat.scroll_into_view(); data-match-media -> datastar.compat.match_media_signal(sig, query); data-view-transition -> datastar.compat.view_transition(name); data-on-raf -> datastar.compat.on_raf(expr); data-on-resize -> datastar.compat.on_resize(expr); data-animate -> datastar.compat.animate_style(prop, expr, ms); data-custom-validity -> datastar.compat.custom_validity(expr); @clipboard -> datastar.compat.clipboard(expr); @fit -> datastar.compat.fit(expr, in_min, in_max, out_min, out_max); @intl -> datastar.compat.intl_number(expr, locale, options) or intl_datetime."
+        "FOREIGN_ATTR" =>
+            "FOREIGN_ATTR: an Alpine.js/htmx-style attribute (x-data, hx-*) is present. Datastar does not process it; port it to a data-* attribute or remove it."
+        "INLINE_JS_HANDLER" =>
+            "INLINE_JS_HANDLER: a native on* handler (onclick=...) bypasses Datastar signals. Use data-on:event=\"expr\" so the handler sees signal state."
+        "ON_INIT_NO_EVENT" =>
+            "ON_INIT_NO_EVENT: data-on:init is not a DOM event and never fires. Use data-init=\"expr\" for mount-time work."
+        "ON_LOAD_NO_EVENT" =>
+            "ON_LOAD_NO_EVENT: the load event fires on window, not on an element. Use data-on:load__window=\"expr\" (datastar.attr_on_window(.Load, expr))."
+        "ON_DOM_CONTENT_LOADED_NO_EVENT" =>
+            "ON_DOM_CONTENT_LOADED_NO_EVENT: DOMContentLoaded fires on document. Use data-on:DOMContentLoaded__document=\"expr\" (datastar.attr_on_document(.DomContentLoaded, expr))."
+        "ON_RESIZE_NO_EVENT" =>
+            "ON_RESIZE_NO_EVENT: resize does not fire on elements. Use data-on:resize__window=\"expr\" for window resize, or datastar.compat.on_resize(expr) for an element ResizeObserver."
+        "ON_HASHCHANGE_NO_EVENT" =>
+            "ON_HASHCHANGE_NO_EVENT: hashchange fires on window. Use data-on:hashchange__window=\"expr\"."
+        "PATCH_ELEMENTS_NO_ID" =>
+            "PATCH_ELEMENTS_NO_ID: outer/default element patches replace by id, but the fragment root has no id. Add id=\"...\" to the root element or choose a selector-based mode (inner/append/...)."
+        "PATCH_ELEMENTS_NO_TARGET" =>
+            "PATCH_ELEMENTS_NO_TARGET: inner/prepend/append/before/after/remove modes need a selector to find the target. Set PatchElementsOptions.selector (or use mode outer)."
+        "PATCH_SELECTOR_EMPTY" =>
+            "PATCH_SELECTOR_EMPTY: an empty selector was passed. Build selectors with datastar.Selector.parse/by_id so blanks fail early with a clear error."
+        "PATCH_SIGNALS_NOT_OBJECT" =>
+            "PATCH_SIGNALS_NOT_OBJECT: datastar-patch-signals requires a JSON object (or RFC 7386 merge patch object). Wrap the payload in {...} or use datastar.patch_signals_typed."
+        "EXECUTE_SCRIPT_EMPTY" =>
+            "EXECUTE_SCRIPT_EMPTY: execute_script was called with an empty body. Send a non-empty statement or drop the event."
+        "BIND_NO_NAME" =>
+            "BIND_NO_NAME: data-bind has no signal name. Write data-bind=\"signalName\" or use datastar.attr_bind(SignalName.parse(\"name\")?)."
+        "BIND_NON_FORM" =>
+            "BIND_NON_FORM: data-bind only reads/writes value/checked on form controls (input, select, textarea). Bind state on the control itself, not on a wrapping div."
+        "FORM_SUBMIT_MISSING" =>
+            "FORM_SUBMIT_MISSING: the form has no data-on:submit handler, so it does a full-page POST. Add data-on:submit__prevent=\"@post('/path')\" or datastar.attr_on_submit(...)."
+        "INDICATOR_AFTER_INIT" =>
+            "INDICATOR_AFTER_INIT: data-indicator appears after data-init on the same element, so the init expression cannot see the indicator. Put data-indicator before data-init (attributes evaluate in DOM order)."
+        "CROSSREF_ORPHAN_SELECTOR" =>
+            "CROSSREF_ORPHAN_SELECTOR: an SSE patch selector targets an id/selector that is not present in the page HTML. Fix the selector or render the target in the page."
+        "CLIENT_BOUND_SIGNAL_WRITTEN" =>
+            "CLIENT_BOUND_SIGNAL_WRITTEN: a server patch_signals writes a signal that a form control two-way binds (data-bind), clobbering live user input. Seed it once with onlyIfMissing: true or send a different signal."
+        "SUPPRESS_BLOCKED" =>
+            "SUPPRESS_BLOCKED: this rule can never be suppressed because its failure mode is silent. Fix the markup or the SSE payload instead."
+        "SUPPRESS_NO_REASON" =>
+            "SUPPRESS_NO_REASON: every LintAllow needs a non-empty reason so agents and reviewers know why the rule was silenced."
+        "SUPPRESS_UNKNOWN_CODE" =>
+            "SUPPRESS_UNKNOWN_CODE: the LintAllow names a code that datastar.lint does not emit. Call datastar.lint.known_codes() for the exact list."
+        "SUPPRESS_UNUSED" =>
+            "SUPPRESS_UNUSED: a LintAllow matched no finding on this input. Delete the stale entry so suppressions stay honest."
+        _ => "unknown diagnostic code '${code}'. Call datastar.lint.known_codes() for the exact list."
+    }
+}

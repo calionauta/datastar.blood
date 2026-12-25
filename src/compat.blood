@@ -1,0 +1,168 @@
+namespace datastar.compat
+
+// Free-attribute shims for the conveniences sold in Datastar Pro.
+// Every helper emits plain `data-*` attributes or JS expressions understood by the
+// MIT `datastar.js` bundle (no Pro licence, no Pro code), so a Blood app reaches
+// the same outcome with the free client. Each function returns one attribute string
+// (`name="value"`), or several attributes joined by a space, ready to splice into an
+// element's open tag.
+
+/// Filter `s` to characters legal in a CSS `view-transition-name` / custom-ident.
+priv fn css_ident(s: str) -> str {
+    let b = std.text.Builder.new()
+    let raw = std.bytes.of_str(s)
+    for c in raw.view_of() {
+        let keep = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_'
+        if keep { b.push_byte(c) }
+    }
+    b.finish()
+}
+
+/// `data-persist` equivalent for one signal: restore on mount, save on every change.
+pub fn persist_signal(sig: datastar.SignalName, key: str) -> str {
+    let k = datastar.escape_js_single(key)
+    let r = sig.ref_expr()
+    let init_js = "(() => { try { const v = localStorage.getItem('$k'); if (v !== null) $r = JSON.parse(v) } catch {} })()"
+    let effect_js = "try { localStorage.setItem('$k', JSON.stringify($r)) } catch {}"
+    "${datastar.attr_init(init_js)} ${datastar.attr_effect(effect_js)}"
+}
+
+/// `data-persist` equivalent keyed by the signal's own name.
+pub fn persist(sig: datastar.SignalName) -> str {
+    persist_signal(sig, sig.as_str())
+}
+
+/// `data-query-string` equivalent for one signal: read `param` on mount, mirror it back on change.
+pub fn query_string_signal(sig: datastar.SignalName, param: str) -> str {
+    let p = datastar.escape_js_single(param)
+    let r = sig.ref_expr()
+    let init_js = "(() => { const v = new URLSearchParams(location.search).get('$p'); if (v !== null) $r = v })()"
+    let effect_js = "(() => { const u = new URL(location.href); if ($r === '' || $r == null) u.searchParams.delete('$p'); else u.searchParams.set('$p', String($r)); history.replaceState({}, '', u) })()"
+    "${datastar.attr_init(init_js)} ${datastar.attr_effect(effect_js)}"
+}
+
+/// `data-replace-url` equivalent: replaces the URL whenever any signal in `expr` changes.
+pub fn replace_url(expr: str) -> str {
+    datastar.attr_effect("window.history.replaceState({}, '', String($expr))")
+}
+
+/// One-shot URL replacement on mount (no signal expression).
+pub fn replace_url_once(url: str) -> str {
+    let u = datastar.escape_js_single(url)
+    datastar.attr_init("window.history.replaceState({}, '', '$u')")
+}
+
+/// `data-scroll-into-view` equivalent: scrolls the element into view on mount.
+pub fn scroll_into_view() -> str {
+    datastar.attr_init("el.scrollIntoView()")
+}
+
+/// `data-scroll-into-view` with smooth, centred behaviour.
+pub fn scroll_into_view_smooth() -> str {
+    datastar.attr_init("el.scrollIntoView({behavior: 'smooth', block: 'center'})")
+}
+
+/// `data-match-media` equivalent: keeps `sig` in sync with a CSS media query match state.
+pub fn match_media_signal(sig: datastar.SignalName, query: str) -> str {
+    let q = datastar.escape_js_single(query)
+    let r = sig.ref_expr()
+    let init_js = "(() => { const mq = window.matchMedia('$q'); $r = mq.matches; mq.addEventListener('change', (e) => { $r = e.matches }) })()"
+    datastar.attr_init(init_js)
+}
+
+/// `data-view-transition` equivalent: names the element for the View Transitions API.
+pub fn view_transition(name: str) -> str {
+    let n = css_ident(name)
+    if n.is_empty() { return "" }
+    "style=\"view-transition-name: $n\""
+}
+
+/// `data-on-raf` equivalent: evaluates `expr` on every animation frame.
+pub fn on_raf(expr: str) -> str {
+    datastar.attr_init("(() => { const tick = () => { $expr; requestAnimationFrame(tick) }; requestAnimationFrame(tick) })()")
+}
+
+/// `data-on-resize` equivalent: evaluates `expr` when the element is resized.
+pub fn on_resize(expr: str) -> str {
+    datastar.attr_init("(() => { new ResizeObserver(() => { $expr }).observe(el) })()")
+}
+
+/// `data-animate` approximation: transitions one CSS property to `expr` over `duration_ms`.
+pub fn animate_style(prop: str, expr: str, duration_ms: i64) -> str {
+    let p = datastar.escape_js_single(prop)
+    let ms = if duration_ms > 0 { duration_ms } else { 300 }
+    datastar.attr_effect("(() => { el.style.transition = '$p ${ms}ms ease'; el.style.setProperty('$p', String($expr)) })()")
+}
+
+/// `data-custom-validity` equivalent: sets the element's custom validity message.
+pub fn custom_validity(expr: str) -> str {
+    datastar.attr_effect("el.setCustomValidity(String($expr))")
+}
+
+/// `@clipboard()` equivalent: JS expression that copies `expr` to the clipboard.
+pub fn clipboard(expr: str) -> str {
+    "navigator.clipboard.writeText(String($expr))"
+}
+
+/// `@fit()` equivalent: linear interpolation of `expr` from `[in_min, in_max]` to `[out_min, out_max]`, clamped.
+pub fn fit(expr: str, in_min: i64, in_max: i64, out_min: i64, out_max: i64) -> str {
+    "((v, a, b, c, d) => c + (d - c) * Math.min(1, Math.max(0, (v - a) / (b - a))))(Number($expr), ${in_min}, ${in_max}, ${out_min}, ${out_max})"
+}
+
+/// `@intl()` equivalent for numbers: `Intl.NumberFormat` with an optional locale and JSON options.
+pub fn intl_number(expr: str, locale: str, options_json: str) -> str {
+    let loc = if locale.trim().is_empty() { "undefined" } else { "'${datastar.escape_js_single(locale)}'" }
+    let opts = if options_json.trim().is_empty() { "{}" } else { options_json.clone() }
+    "new Intl.NumberFormat($loc, $opts).format(Number($expr))"
+}
+
+/// `@intl()` equivalent for dates/times: `Intl.DateTimeFormat`.
+pub fn intl_datetime(expr: str, locale: str, options_json: str) -> str {
+    let loc = if locale.trim().is_empty() { "undefined" } else { "'${datastar.escape_js_single(locale)}'" }
+    let opts = if options_json.trim().is_empty() { "{}" } else { options_json.clone() }
+    "new Intl.DateTimeFormat($loc, $opts).format($expr)"
+}
+
+/// Which Pro attribute each free-attribute shim replaces (base name without `data-`).
+pub fn pro_attr_base(helper: str) -> str {
+    match helper {
+        "animate_style" => "animate"
+        "custom_validity" => "custom-validity"
+        "match_media_signal" => "match-media"
+        "on_raf" => "on-raf"
+        "on_resize" => "on-resize"
+        "persist" | "persist_signal" => "persist"
+        "query_string_signal" => "query-string"
+        "replace_url" | "replace_url_once" => "replace-url"
+        "scroll_into_view" | "scroll_into_view_smooth" => "scroll-into-view"
+        "view_transition" => "view-transition"
+        _ => ""
+    }
+}
+
+/// Recommended `datastar.compat` call for a Pro attribute's base name (without `data-`).
+pub fn shim_hint(attr_base: str) -> Option<str> {
+    match attr_base {
+        "animate" => .Some("datastar.compat.animate_style(\"opacity\", $$expr, 300)"),
+        "custom-validity" => .Some("datastar.compat.custom_validity($$expr)"),
+        "match-media" => .Some("datastar.compat.match_media_signal(sig, \"(min-width: 48rem)\")"),
+        "on-raf" => .Some("datastar.compat.on_raf($$expr)"),
+        "on-resize" => .Some("datastar.compat.on_resize($$expr)"),
+        "persist" => .Some("datastar.compat.persist_signal(sig, \"storage-key\")"),
+        "query-string" => .Some("datastar.compat.query_string_signal(sig, \"param\")"),
+        "replace-url" => .Some("datastar.compat.replace_url($$expr)"),
+        "scroll-into-view" => .Some("datastar.compat.scroll_into_view()"),
+        "view-transition" => .Some("datastar.compat.view_transition(\"hero\")"),
+        _ => .None
+    }
+}
+
+/// Recommended `datastar.compat` call for a Pro action's name (without `@`).
+pub fn pro_action_hint(action_name: str) -> Option<str> {
+    match action_name {
+        "clipboard" => .Some("datastar.compat.clipboard($$expr)"),
+        "fit" => .Some("datastar.compat.fit($$expr, 0, 100, 0, 1)"),
+        "intl" => .Some("datastar.compat.intl_number($$expr, \"en-US\", \"{}\")"),
+        _ => .None
+    }
+}

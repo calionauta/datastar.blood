@@ -171,3 +171,33 @@ test "datastar.lint suppression policy enforces code reason blocklist and unused
     let fs2 = datastar.lint.lint_html("<div data-legacy=\"1\"></div>", ok_cfg)
     assert fs2.is_empty()
 }
+
+test "lint PRO_ATTR points agents to the free compat shim and code_help explains every code" {
+    let cfg = datastar.lint.LintConfig { strict_pro: true }
+    let fs = datastar.lint.lint_html("<div data-persist=\"count\"></div><div data-effect=\"@clipboard('x')\"></div><div data-on:click=\"@fit($$count, 0, 10, 0, 1)\"></div>", cfg)
+    let pro_count: i64 = 0
+    for f in fs {
+        if f.code == "PRO_ATTR" { pro_count += 1 }
+    }
+    assert pro_count == 3
+    let text = datastar.lint.format_findings(fs)
+    assert text.contains("datastar.compat.persist_signal")
+    assert text.contains("datastar.compat.clipboard")
+    assert text.contains("datastar.compat.fit")
+    assert text.contains("code_help")
+
+    let help = datastar.lint.code_help("PRO_ATTR")
+    assert help.contains("datastar.compat.persist_signal")
+    assert help.contains("data-match-media -> datastar.compat.match_media_signal")
+    assert datastar.lint.code_help("nope").contains("known_codes")
+    let codes = datastar.lint.known_codes()
+    assert codes.len() == 27
+    for c in codes {
+        assert datastar.lint.is_known_code(c)
+        assert datastar.lint.code_help(c).contains(c)
+    }
+
+    let json = datastar.lint.findings_to_json(fs)
+    assert json.contains("\"help\":")
+    assert json.contains("datastar.compat")
+}

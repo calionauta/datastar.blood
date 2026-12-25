@@ -100,6 +100,70 @@ datastar.lint.assert_no_errors(findings)?
 - **Suppression policy**: enforces `SUPPRESS_UNKNOWN_CODE`, `SUPPRESS_NO_REASON`, `SUPPRESS_BLOCKED` (for silent-failure rules), and `SUPPRESS_UNUSED`.
 - **Outputs**: `format_findings(findings)` (human & LLM readable) and `findings_to_json(findings)` (machine readable).
 
+## Pro-Free Shims, Typed HTML, Typed Signal Frames (v0.4.0)
+
+No Datastar Pro code or licence is needed: every Pro convenience is reproduced with free attributes and plain JS expressions, and agents get the mapping from the lint itself.
+
+### `datastar.compat` — free-attribute shims for the Pro features
+
+Each helper returns one HTML attribute string (or several attributes joined by a space) built with the `attr_*` builders, ready to splice into an element's open tag and accepted by the MIT `datastar.js` bundle.
+
+| Pro attribute / action | Free shim | Emits |
+| --- | --- | --- |
+| `data-persist` | `compat.persist_signal(sig, key)` / `compat.persist(sig)` | `data-init` + `data-effect` over `localStorage` |
+| `data-query-string` | `compat.query_string_signal(sig, param)` | `data-init` + `data-effect` over `URLSearchParams` |
+| `data-replace-url` | `compat.replace_url(expr)` / `compat.replace_url_once(url)` | `data-effect` / `data-init` calling `history.replaceState` |
+| `data-scroll-into-view` | `compat.scroll_into_view()` / `compat.scroll_into_view_smooth()` | `data-init="el.scrollIntoView(…)"` |
+| `data-match-media` | `compat.match_media_signal(sig, query)` | `data-init` with `matchMedia` + change listener |
+| `data-view-transition` | `compat.view_transition(name)` | `style="view-transition-name: …"` (name sanitised) |
+| `data-on-raf` | `compat.on_raf(expr)` | `data-init` with a `requestAnimationFrame` loop |
+| `data-on-resize` | `compat.on_resize(expr)` | `data-init` with a `ResizeObserver` on `el` |
+| `data-animate` | `compat.animate_style(prop, expr, ms)` | `data-effect` driving a CSS transition on `el` |
+| `data-custom-validity` | `compat.custom_validity(expr)` | `data-effect="el.setCustomValidity(…)"` |
+| `@clipboard()` | `compat.clipboard(expr)` | `navigator.clipboard.writeText(…)` expression |
+| `@fit()` | `compat.fit(expr, in_min, in_max, out_min, out_max)` | clamped linear interpolation expression |
+| `@intl()` | `compat.intl_number(expr, locale, json)` / `compat.intl_datetime(…)` | `Intl.NumberFormat` / `Intl.DateTimeFormat` expression |
+
+`compat.shim_hint(attr_base)`, `compat.pro_action_hint(action)` and `compat.pro_attr_base(helper)` expose the same mapping to tooling and agents. Two behaviours are approximations, not clones: `animate_style` animates a CSS property with a transition instead of interpolating an HTML attribute, and persistence/query-string are per signal rather than a whole-tree mask.
+
+### `datastar.html` — typed signals and elements
+
+Signals are values (`Sig`), never raw strings inside expressions, so a signal that was not declared cannot be referenced; `Signals.attr()` emits `data-signals` from the same handles the markup uses. Seed defaults from a struct with `@derive(std.Json)`.
+
+```blood
+let s = datastar.html.Signals.new()
+let count = s.sig("count", "0")?
+let name = s.sig("name", "\"\"")?
+
+let d = datastar.html.el("div")?
+d.attr(s.attr())
+d.attr(count.text_attr())
+d.attr(datastar.compat.persist_signal(datastar.SignalName.parse("count")?, "counter"))
+let btn = datastar.html.el("button")?
+btn.attr(count.bind_attr())
+btn.text("+")
+d.child(btn)
+d.render()   // <div data-signals="{&quot;count&quot;:0,&quot;name&quot;:&quot;&quot;}" data-text="$count" …>
+```
+
+`Sig` methods: `expr()` (`"$count"`), `name()`, `text_attr()`, `show_attr()`, `bind_attr()`, `indicator_attr()`, `set(js_expr)`; `signals_from(value)` emits `data-signals` from any `@derive(std.Json)` struct.
+
+### Lint help for agents
+
+`datastar.lint.PRO_ATTR` now names the compat helper to use, detects Pro actions inside expressions (`@clipboard(`, `@fit(`, `@intl(`), and every finding's JSON carries a `"help"` field. `datastar.lint.code_help(code)` explains one diagnostic (failure mode, fix, shim) and `datastar.lint.known_codes()` lists all 27 codes.
+
+### `bloodstream` (`pkg/stream`) — typed signal frames for Blood-to-Blood UIs
+
+Workspace member for apps whose client is compiled from Blood (`pkg/ui.web`, Wasm) and whose server is Blood (`pkg/http`, SSE): one `@derive(std.Json)` struct on both ends, no attribute strings.
+
+```blood
+let ev = bloodstream.patch_signals(Counter { count: 3, label: "hi" }, datastar.PatchSignalsOptions {})
+let back = bloodstream.read_patch<Counter>(ev)?
+let sse = bloodstream.encode_sse(ev)
+```
+
+The root package stays `deps: []`, `caps: []`; the member depends only on `datastar`. Transport attach (`pkg/http` SSE hub, `pkg/ui.web` fetch reader) stays in the app.
+
 ## Official SDK Parity (`starfederation/datastar/sdk/ADR.md`)
 
 | Official ADR / `datastar-go` | `datastar.blood` |
@@ -122,10 +186,10 @@ datastar.lint.assert_no_errors(findings)?
 ## Tests
 
 ```sh
-blood check && blood test
+blood check && blood test && bandage --fail-on warn
 ```
 
-Passes `12/12` test groups: all **20 official Datastar SDK ADR golden conformance test vectors** (`src/datastar_tests.blood`), plus typed builders, strict `SseWriter.try_*` validators, HTML/SSE/cross-reference lint rules, and suppression policy checks (`src/lint_tests.blood`).
+Runs across the workspace: `src/datastar_tests.blood` (all **20 official Datastar SDK ADR golden conformance test vectors**, typed builders, strict `SseWriter.try_*` validators, `compat` shims, `html` builder), `src/lint_tests.blood` (HTML/SSE/cross-reference rules, suppression policy, `PRO_ATTR` shim hints and `code_help`), and `pkg/stream/src/stream_tests.blood` (typed signal frames round-trip).
 
 ## License
 
