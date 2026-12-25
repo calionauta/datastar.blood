@@ -62,11 +62,8 @@ priv fn skip_to_gt(bytes: [u8], mut i: u64, n: u64, mut line: i64, mut col: i64)
 }
 
 priv fn slice_str(bytes: [u8], start: u64, end: u64) -> str {
-    let tb = std.text.Builder.new()
-    if end > start {
-        tb.push_utf8_lossy(bytes[start..end])
-    }
-    tb.finish()
+    if end <= start { return "" }
+    std.text.from_utf8_lossy(bytes[start..end])
 }
 
 priv fn min3(a: u64, b: u64, c: u64) -> u64 {

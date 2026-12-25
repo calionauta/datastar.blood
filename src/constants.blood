@@ -60,25 +60,39 @@ pub fn ElementPatchMode.as_str(m: ElementPatchMode) -> str {
 /// ASCII lowercase conversion (zero dependencies).
 pub fn ascii_lower(s: str) -> str {
     let raw = std.bytes.of_str(s)
+    let probe = raw.view_of()
+    let has_upper = false
+    let i: u64 = 0
+    while i < probe.len() {
+        let b = probe[i]
+        if b >= 'A' && b <= 'Z' { has_upper = true; break }
+        i += 1
+    }
+    if !has_upper { return s.clone() }
     let out = std.bytes.Bytes.new()
     for b in raw.view_of() {
         if b >= 'A' && b <= 'Z' { out.push_byte(b + 32) } else { out.push_byte(b) }
     }
-    let tb = std.text.Builder.new()
-    tb.push_utf8_lossy(out.view_of())
-    tb.finish()
+    std.text.from_utf8_lossy(out.view_of())
 }
 
 /// ASCII uppercase conversion (zero dependencies).
 pub fn ascii_upper(s: str) -> str {
     let raw = std.bytes.of_str(s)
+    let probe = raw.view_of()
+    let has_lower = false
+    let i: u64 = 0
+    while i < probe.len() {
+        let b = probe[i]
+        if b >= 'a' && b <= 'z' { has_lower = true; break }
+        i += 1
+    }
+    if !has_lower { return s.clone() }
     let out = std.bytes.Bytes.new()
     for b in raw.view_of() {
         if b >= 'a' && b <= 'z' { out.push_byte(b - 32) } else { out.push_byte(b) }
     }
-    let tb = std.text.Builder.new()
-    tb.push_utf8_lossy(out.view_of())
-    tb.finish()
+    std.text.from_utf8_lossy(out.view_of())
 }
 
 pub fn ElementPatchMode.from_str(s: str) -> Option<ElementPatchMode> {

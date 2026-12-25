@@ -16,6 +16,11 @@ pub enum ErrorKind {
     InvalidSignalName,
     InvalidRedirect,
     LintFailed,
+    EmptyElements,
+    IgnoredRemoveElements,
+    InvalidAttribute,
+    EmptyArgument,
+    DuplicateSignal,
 }
 
 /// AI-friendly error carrying a stable `code`, explanation `message`, and actionable `fix`.
@@ -163,5 +168,50 @@ pub fn DatastarError.lint_failed(msg: str) -> DatastarError {
         code: "DATASTAR_LINT_FAILED",
         message: msg.clone(),
         fix: "Fix each reported Datastar lint error listed above before shipping",
+    }
+}
+
+pub fn DatastarError.empty_elements(msg: str) -> DatastarError {
+    DatastarError {
+        kind: .EmptyElements,
+        code: "EMPTY_ELEMENTS",
+        message: msg.clone(),
+        fix: "Pass non-empty HTML to patch_elements, or switch to mode .Remove with a selector",
+    }
+}
+
+pub fn DatastarError.ignored_remove_elements(msg: str) -> DatastarError {
+    DatastarError {
+        kind: .IgnoredRemoveElements,
+        code: "REMOVE_ELEMENTS_IGNORED",
+        message: msg.clone(),
+        fix: "A remove patch never sends elements: pass elements = \"\" and use the selector to pick targets",
+    }
+}
+
+pub fn DatastarError.invalid_attribute(msg: str) -> DatastarError {
+    DatastarError {
+        kind: .InvalidAttribute,
+        code: "INVALID_ATTRIBUTE",
+        message: msg.clone(),
+        fix: "Build attributes with datastar.attr_* or datastar.compat.* and pass them to El.attr, or write name=\"value\" yourself",
+    }
+}
+
+pub fn DatastarError.empty_argument(msg: str) -> DatastarError {
+    DatastarError {
+        kind: .EmptyArgument,
+        code: "EMPTY_ARGUMENT",
+        message: msg.clone(),
+        fix: "Pass the non-empty value the helper needs; an empty expression or name emits an attribute that silently does nothing",
+    }
+}
+
+pub fn DatastarError.duplicate_signal(msg: str) -> DatastarError {
+    DatastarError {
+        kind: .DuplicateSignal,
+        code: "DUPLICATE_SIGNAL",
+        message: msg.clone(),
+        fix: "Declare each signal once per Signals collector; reuse the Sig handle it returned",
     }
 }

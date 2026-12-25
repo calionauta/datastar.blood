@@ -124,6 +124,8 @@ Each helper returns one HTML attribute string (or several attributes joined by a
 | `@fit()` | `compat.fit(expr, in_min, in_max, out_min, out_max)` | clamped linear interpolation expression |
 | `@intl()` | `compat.intl_number(expr, locale, json)` / `compat.intl_datetime(…)` | `Intl.NumberFormat` / `Intl.DateTimeFormat` expression |
 
+Every fallible helper returns `fails { datastar.DatastarError }` (`?` at the call site) and rejects empty expressions, empty keys/params, impossible `fit` ranges, and `view_transition` names that sanitise to nothing — no silent `data-*=""` attributes.
+
 `compat.shim_hint(attr_base)`, `compat.pro_action_hint(action)` and `compat.pro_attr_base(helper)` expose the same mapping to tooling and agents. Two behaviours are approximations, not clones: `animate_style` animates a CSS property with a transition instead of interpolating an HTML attribute, and persistence/query-string are per signal rather than a whole-tree mask.
 
 ### `datastar.html` — typed signals and elements
@@ -136,17 +138,19 @@ let count = s.sig("count", "0")?
 let name = s.sig("name", "\"\"")?
 
 let d = datastar.html.el("div")?
-d.attr(s.attr())
-d.attr(count.text_attr())
-d.attr(datastar.compat.persist_signal(datastar.SignalName.parse("count")?, "counter"))
+d.attr(s.attr())?
+d.attr(count.text_attr())?
+d.attr(datastar.compat.persist_signal(datastar.SignalName.parse("count")?, "counter")?)?
 let btn = datastar.html.el("button")?
-btn.attr(count.bind_attr())
+btn.attr(count.bind_attr())?
 btn.text("+")
 d.child(btn)
 d.render()   // <div data-signals="{&quot;count&quot;:0,&quot;name&quot;:&quot;&quot;}" data-text="$count" …>
 ```
 
 `Sig` methods: `expr()` (`"$count"`), `name()`, `text_attr()`, `show_attr()`, `bind_attr()`, `indicator_attr()`, `set(js_expr)`; `signals_from(value)` emits `data-signals` from any `@derive(std.Json)` struct.
+
+Fail-fast contracts: `el(tag)` rejects non-lowercase/invalid tag names, `El.attr(attr)?` rejects any attribute string that is not `name="value"` (or boolean `name`) with no raw `"`/`<`/`>` in the value, `Signals.sig(name, json)?` rejects invalid names, duplicate declarations, and defaults that are not valid JSON, and `Sig.set(expr)?` rejects an empty expression.
 
 ### Lint help for agents
 
@@ -163,6 +167,28 @@ let sse = bloodstream.encode_sse(ev)
 ```
 
 The root package stays `deps: []`, `caps: []`; the member depends only on `datastar`. Transport attach (`pkg/http` SSE hub, `pkg/ui.web` fetch reader) stays in the app.
+
+## Performance & Fail-Fast Inputs (v0.5.0)
+
+`blood bench` (workspace) guards the request path: `src/bench.blood` holds benchmarks for JS-bundle serving, SSE writer (text and structured), signals validation, attribute building, and HTML linting. Measured on this host (`--release`, ns/iter, lower is better):
+
+| Benchmark | Before | After | Why |
+| --- | ---: | ---: | --- |
+| `datastar_js()` (35,673-byte bundle) | 1576 | 2.7 | bundle is one `pub const DATASTAR_JS: str` instead of ~25 `push_str` rebuilds per call |
+| `read_signals_json` | 1933 | 805 | validated with a `std.json.Cursor` pass; the old path `std.json.format_pretty`-printed the payload just to test it |
+| `try_patch_signals` | 2176 | 1551 | same cursor validation, single pass; valid JSON starting with `{` is an object |
+| `patch_elements_sse_event` | 768 | 377 | structured-only helpers skip rendering the SSE text buffer they used to discard |
+| `append/patch_elements_event` | 496 | 439 | single-line payloads no longer go through an intermediate builder; control-char scans short-circuit clean input |
+| `lint_html` (sample fragment) | 10739 | 6751 | slice/lowercase fast paths copy less per tag and attribute |
+| `attr_text` | 158 | 91 | attribute escape fast path returns the input when no `& " < >` byte is present |
+
+Input fast paths (`ascii_lower`/`ascii_upper`, `url_decode`, `escape_js_single`, `esc_attr_val`, `one_line`, `strip_id_ctrl`, `push_prefixed_lines`, `has_html_id_attr`) scan first and return untouched input when nothing needs rewriting; `is_valid_json` / `is_json_object` expose the zero-allocation JSON validators.
+
+Fail-fast additions so mistakes surface at the call site instead of as a silent no-op in the browser:
+
+- `try_patch_elements` rejects `mode: .Remove` with a non-empty `elements` payload or `use_view_transition` (both were silently ignored), and rejects non-remove modes with whitespace-only `elements`.
+- `execute_script` HTML-escapes attribute values; `try_execute_script` rejects invalid attribute names.
+- `El.attr`, `Signals.sig`, `Sig.set`, and every expression-taking `compat` helper validate and fail with a coded `DatastarError` (new codes: `EMPTY_ELEMENTS`, `REMOVE_ELEMENTS_IGNORED`, `INVALID_ATTRIBUTE`, `EMPTY_ARGUMENT`, `DUPLICATE_SIGNAL`).
 
 ## Official SDK Parity (`starfederation/datastar/sdk/ADR.md`)
 
@@ -189,7 +215,7 @@ The root package stays `deps: []`, `caps: []`; the member depends only on `datas
 blood check && blood test && bandage --fail-on warn
 ```
 
-Runs across the workspace: `src/datastar_tests.blood` (all **20 official Datastar SDK ADR golden conformance test vectors**, typed builders, strict `SseWriter.try_*` validators, `compat` shims, `html` builder), `src/lint_tests.blood` (HTML/SSE/cross-reference rules, suppression policy, `PRO_ATTR` shim hints and `code_help`), and `pkg/stream/src/stream_tests.blood` (typed signal frames round-trip).
+Runs across the workspace: `src/datastar_tests.blood` (all **20 official Datastar SDK ADR golden conformance test vectors**, typed builders, strict `SseWriter.try_*` validators, `compat` shims, `html` builder, fail-fast validators), `src/lint_tests.blood` (HTML/SSE/cross-reference rules, suppression policy, `PRO_ATTR` shim hints and `code_help`), and `pkg/stream/src/stream_tests.blood` (typed signal frames round-trip). `blood bench` runs `src/bench.blood`.
 
 ## License
 

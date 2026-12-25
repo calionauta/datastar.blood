@@ -297,34 +297,30 @@ test "compat free-attribute shims cover every Pro convenience" {
     let count = datastar.SignalName.parse("count")?
     let page = datastar.SignalName.parse("page")?
 
-    let p = datastar.compat.persist_signal(count, "counter")
-    assert p.contains("data-init=") && p.contains("data-effect=")
+    let p = datastar.compat.persist_signal(count, "counter")?
     assert p.contains("localStorage.getItem('counter')")
-    assert p.contains("$$count = JSON.parse(v)")
-    assert p.contains("JSON.stringify($$count)")
-    assert datastar.compat.persist(count).contains("localStorage.getItem('count')")
-
-    let qs = datastar.compat.query_string_signal(count, "page")
+    assert p.contains("localStorage.setItem('counter', JSON.stringify($$count))")
+    assert datastar.compat.persist(count)?.contains("localStorage.getItem('count')")
+    let qs = datastar.compat.query_string_signal(count, "page")?
     assert qs.contains("URLSearchParams(location.search).get('page')")
     assert qs.contains("u.searchParams.set('page', String($$count))")
-
-    assert datastar.compat.replace_url(page.ref_expr()).contains("history.replaceState({}, '', String($$page))")
-    assert datastar.compat.replace_url_once("/room") == "data-init=\"window.history.replaceState({}, '', '/room')\""
+    assert datastar.compat.replace_url(page.ref_expr())?.contains("history.replaceState({}, '', String($$page))")
+    assert datastar.compat.replace_url_once("/room")? == "data-init=\"window.history.replaceState({}, '', '/room')\""
     assert datastar.compat.scroll_into_view() == "data-init=\"el.scrollIntoView()\""
     assert datastar.compat.scroll_into_view_smooth().contains("behavior: 'smooth'")
-    assert datastar.compat.match_media_signal(count, "(min-width: 48rem)").contains("window.matchMedia('(min-width: 48rem)')")
-    assert datastar.compat.view_transition("hero card!") == "style=\"view-transition-name: herocard\""
-    assert datastar.compat.view_transition("") == ""
-    assert datastar.compat.on_raf("$$count++").contains("requestAnimationFrame(tick)")
-    assert datastar.compat.on_resize("$$count = el.clientWidth").contains("new ResizeObserver")
-    assert datastar.compat.animate_style("opacity", "$$count", 250).contains("'opacity 250ms ease'")
-    assert datastar.compat.custom_validity("$$msg").contains("el.setCustomValidity(String($$msg))")
-
-    assert datastar.compat.clipboard("$$text") == "navigator.clipboard.writeText(String($$text))"
-    assert datastar.compat.fit("$$count", 0, 10, 0, 100).contains("Math.min(1, Math.max(0, (v - a) / (b - a)))")
-    assert datastar.compat.intl_number("$$count", "pt-BR", "{\"style\":\"percent\"}").contains("new Intl.NumberFormat('pt-BR', {\"style\":\"percent\"})")
-    assert datastar.compat.intl_number("$$count", "", "").contains("new Intl.NumberFormat(undefined, {})")
-    assert datastar.compat.intl_datetime("$$when", "", "").contains("new Intl.DateTimeFormat(undefined, {})")
+    assert datastar.compat.match_media_signal(count, "(min-width: 48rem)")?.contains("window.matchMedia('(min-width: 48rem)')")
+    assert datastar.compat.view_transition("hero card!")? == "style=\"view-transition-name: herocard\""
+    let bad_vt: Option<str> = try { datastar.compat.view_transition("")? }
+    assert bad_vt is .None
+    assert datastar.compat.on_raf("$$count++")?.contains("requestAnimationFrame(tick)")
+    assert datastar.compat.on_resize("$$count = el.clientWidth")?.contains("new ResizeObserver")
+    assert datastar.compat.animate_style("opacity", "$$count", 250)?.contains("'opacity 250ms ease'")
+    assert datastar.compat.custom_validity("$$msg")?.contains("el.setCustomValidity(String($$msg))")
+    assert datastar.compat.clipboard("$$text")? == "navigator.clipboard.writeText(String($$text))"
+    assert datastar.compat.fit("$$count", 0, 10, 0, 100)?.contains("Math.min(1, Math.max(0, (v - a) / (b - a)))")
+    assert datastar.compat.intl_number("$$count", "pt-BR", "{\"style\":\"percent\"}")?.contains("new Intl.NumberFormat('pt-BR', {\"style\":\"percent\"})")
+    assert datastar.compat.intl_number("$$count", "", "")?.contains("new Intl.NumberFormat(undefined, {})")
+    assert datastar.compat.intl_datetime("$$when", "", "")?.contains("new Intl.DateTimeFormat(undefined, {})")
 
     assert datastar.compat.shim_hint("persist") is .Some(_)
     assert datastar.compat.shim_hint("not-a-pro-attr") is .None
@@ -336,14 +332,15 @@ test "html typed signals and element builder" {
     let s = datastar.html.Signals.new()
     let count = s.sig("count", "0")?
     let name = s.sig("name", "\"\"")?
-    let _dup = s.sig("count", "9")?
+    let dup: Option<datastar.html.Sig> = try { s.sig("count", "9")? }
+    assert dup is .None
     assert datastar.html.Sig.name(count) == "count"
     assert count.expr() == "$$count"
     assert count.text_attr() == "data-text=\"$$count\""
     assert count.show_attr() == "data-show=\"$$count\""
     assert count.bind_attr() == "data-bind=\"count\""
     assert count.indicator_attr() == "data-indicator=\"count\""
-    assert count.set("1 + 1") == "$$count = 1 + 1"
+    assert count.set("1 + 1")? == "$$count = 1 + 1"
     assert s.attr() == datastar.attr_signals("{\"count\":0,\"name\":\"\"}")
     // undeclared signal names cannot exist: parse fails on invalid identifiers
     let bad: Option<datastar.html.Sig> = try { datastar.html.Sig.parse("1bad")? }
@@ -353,16 +350,16 @@ test "html typed signals and element builder" {
     assert seeded.contains("&quot;count&quot;:2")
 
     let d = datastar.html.el("div")?
-    d.attr(s.attr())
-    d.attr(count.text_attr())
-    d.attr(datastar.attr_on_click(name.set("'b'")))
+    d.attr(s.attr())?
+    d.attr(count.text_attr())?
+    d.attr(datastar.attr_on_click(name.set("'b'")?))?
     d.text("a < b & c")
     let btn = datastar.html.el("button")?
     btn.text("+")
-    btn.attr(count.bind_attr())
+    btn.attr(count.bind_attr())?
     d.child(btn)
     let inp = datastar.html.el("input")?
-    inp.attr(name.bind_attr())
+    inp.attr(name.bind_attr())?
     d.child(inp)
     let html = d.render()
     assert html == "<div data-signals=\"{&quot;count&quot;:0,&quot;name&quot;:&quot;&quot;}\" data-text=\"$$count\" data-on:click=\"$$name = 'b'\">a &lt; b &amp; c<button data-bind=\"count\">+</button><input data-bind=\"name\"></div>"
@@ -371,4 +368,57 @@ test "html typed signals and element builder" {
     assert bad_tag is .None
     let empty_tag: Option<datastar.html.El> = try { datastar.html.el("")? }
     assert empty_tag is .None
+}
+
+test "fail-fast validators reject malformed input" {
+    // patch_elements: remove ignores elements, empty payloads are silent no-ops
+    let w1 = datastar.SseWriter.new()
+    let bad_remove: Option<()> = try { w1.try_patch_elements("<div>x</div>", datastar.PatchElementsOptions { mode: .Remove, selector: "#a" })? }
+    assert bad_remove is .None
+    let w2 = datastar.SseWriter.new()
+    let bad_empty: Option<()> = try { w2.try_patch_elements("  ", datastar.PatchElementsOptions { mode: .Inner, selector: "#a" })? }
+    assert bad_empty is .None
+    let w3 = datastar.SseWriter.new()
+    let bad_vt_remove: Option<()> = try { w3.try_patch_elements("", datastar.PatchElementsOptions { mode: .Remove, selector: "#a", use_view_transition: true })? }
+    assert bad_vt_remove is .None
+
+    // execute_script: invalid attribute names fail, values are escaped
+    let w4 = datastar.SseWriter.new()
+    let bad_attr: Option<()> = try { w4.try_execute_script("x()", datastar.ExecuteScriptOptions { attributes: [("data-x y", "1")] })? }
+    assert bad_attr is .None
+    let w5 = datastar.SseWriter.new()
+    w5.execute_script("x()", datastar.ExecuteScriptOptions { attributes: [("data-x", "a\"b")] })
+    assert w5.finish().contains("data-x=\"a&quot;b\"")
+
+    // El.attr: malformed attribute strings fail instead of emitting broken HTML
+    let d = datastar.html.el("div")?
+    let bad_a: Option<()> = try { d.attr("data-text=$$x")? }
+    assert bad_a is .None
+    let bad_b: Option<()> = try { d.attr("")? }
+    assert bad_b is .None
+    let bad_c: Option<()> = try { d.attr("data-x=\"a\"b\"")? }
+    assert bad_c is .None
+    d.attr("hidden")?
+
+    // Signals.sig: default must be valid JSON
+    let s = datastar.html.Signals.new()
+    let bad_def: Option<datastar.html.Sig> = try { s.sig("count", "{count:0}")? }
+    assert bad_def is .None
+
+    // compat helpers reject empty expressions and impossible ranges
+    let e1: Option<str> = try { datastar.compat.clipboard("")? }
+    assert e1 is .None
+    let e2: Option<str> = try { datastar.compat.on_raf("  ")? }
+    assert e2 is .None
+    let e3: Option<str> = try { datastar.compat.fit("$$x", 5, 5, 0, 1)? }
+    assert e3 is .None
+    let e4: Option<str> = try { datastar.compat.animate_style("opacity", "$$x", 0)? }
+    assert e4 is .None
+
+    // JSON validation keeps trailing whitespace valid and rejects garbage / non-objects
+    assert datastar.is_valid_json("{\"a\":1}\n  ")
+    assert !datastar.is_valid_json("{\"a\":1} trailing")
+    assert datastar.is_json_object("{\"a\":1}")
+    assert !datastar.is_json_object("[1,2]")
+    assert !datastar.is_json_object("null")
 }

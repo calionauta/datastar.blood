@@ -188,8 +188,19 @@ pub fn OnModifier.as_str(m: OnModifier) -> str {
     }
 }
 
-priv fn esc_attr_val(s: str) -> str {
+/// Escape `&`, `"`, `<`, `>` for a double-quoted HTML attribute value.
+/// Returns the input untouched when it needs no escaping (the common case).
+pub fn esc_attr_val(s: str) -> str {
     let raw = std.bytes.of_str(s)
+    let probe = raw.view_of()
+    let needs = false
+    let i: u64 = 0
+    while i < probe.len() {
+        let c = probe[i]
+        if c == '&' || c == '"' || c == '<' || c == '>' { needs = true; break }
+        i += 1
+    }
+    if !needs { return s.clone() }
     let b = std.text.Builder.new()
     for c in raw.view_of() {
         match c {
@@ -277,4 +288,32 @@ pub fn attr_on_interval(duration_ms: i64, expr: str) -> str {
 
 pub fn attr_on_signal_patch(expr: str) -> str {
     "data-on-signal-patch=\"${esc_attr_val(expr)}\""
+}
+
+/// True when `name` is a safe HTML attribute name (`data-on:click`, `aria-label`, `@x`).
+pub fn is_html_attr_name(name: str) -> bool {
+    if std.text.len(name) == 0 { return false }
+    let raw = std.bytes.of_str(name)
+    for b in raw.view_of() {
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == ':' || b == '.' || b == '@'
+        if !ok { return false }
+    }
+    true
+}
+
+/// True when `attr` is a well-formed attribute string ready to splice into an open tag:
+/// `name="value"` (as emitted by `datastar.attr_*` / `datastar.compat.*`) with no raw
+/// quote or angle bracket in the value, or a bare boolean `name`.
+pub fn is_html_attr_string(attr: str) -> bool {
+    let eq: Option<u64> = try attr.find("=")
+    match eq {
+        .None => is_html_attr_name(attr),
+        .Some(i) => {
+            if !is_html_attr_name(attr[0..i]) { return false }
+            let rest = attr[i + 1..attr.len()]
+            if rest.len() < 2 || !rest.starts_with("\"") || !rest.ends_with("\"") { return false }
+            let val = rest[1..rest.len() - 1]
+            !val.contains("\"") && !val.contains("<") && !val.contains(">")
+        }
+    }
 }

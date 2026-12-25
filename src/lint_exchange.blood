@@ -17,6 +17,18 @@ priv fn contains_str_ex(xs: Vec<str>, target: str) -> bool {
     false
 }
 
+priv fn make_sse_block(event_type: str, selector: str, mode: str, only_if_missing: bool, move elements: Vec<str>, move signals_lines: Vec<str>, start_line: i64) -> SseEventBlock {
+    SseEventBlock {
+        event_type: event_type.clone(),
+        selector: selector.clone(),
+        mode: mode.clone(),
+        only_if_missing: only_if_missing,
+        elements: move elements,
+        signals_lines: move signals_lines,
+        start_line: start_line,
+    }
+}
+
 priv fn parse_sse_blocks(sse_body: str) -> Vec<SseEventBlock> {
     let blocks: Vec<SseEventBlock> = []
     let cur_type = ""
@@ -33,15 +45,7 @@ priv fn parse_sse_blocks(sse_body: str) -> Vec<SseEventBlock> {
         let line = if raw.ends_with("\r") { raw[0..raw.len() - 1].clone() } else { raw.clone() }
         if line.is_empty() {
             if !cur_type.is_empty() {
-                blocks.push(SseEventBlock {
-                    event_type: cur_type.clone(),
-                    selector: cur_sel.clone(),
-                    mode: cur_mode.clone(),
-                    only_if_missing: cur_oim,
-                    elements: move cur_els,
-                    signals_lines: move cur_sigs,
-                    start_line: cur_start,
-                })
+                blocks.push(make_sse_block(cur_type.clone(), cur_sel.clone(), cur_mode.clone(), cur_oim, move cur_els, move cur_sigs, cur_start))
                 cur_type = ""
                 cur_sel = ""
                 cur_mode = "outer"
@@ -66,15 +70,7 @@ priv fn parse_sse_blocks(sse_body: str) -> Vec<SseEventBlock> {
         line_no += 1
     }
     if !cur_type.is_empty() {
-        blocks.push(SseEventBlock {
-            event_type: cur_type.clone(),
-            selector: cur_sel.clone(),
-            mode: cur_mode.clone(),
-            only_if_missing: cur_oim,
-            elements: move cur_els,
-            signals_lines: move cur_sigs,
-            start_line: cur_start,
-        })
+        blocks.push(make_sse_block(cur_type.clone(), cur_sel.clone(), cur_mode.clone(), cur_oim, move cur_els, move cur_sigs, cur_start))
     }
     move blocks
 }
@@ -89,6 +85,7 @@ priv fn join_lines(lines: Vec<str>) -> str {
 }
 
 /// Pure-Blood extractor returning top-level keys of a JSON object string.
+// bandage-ignore-next-line high-complexity -- linear JSON scanner shares index and nesting state
 priv fn top_level_json_keys(json: str) -> Vec<str> {
     let keys: Vec<str> = []
     let raw = std.bytes.of_str(json)
@@ -192,6 +189,7 @@ priv fn extract_root_id(html: str) -> Option<str> {
     }
 }
 
+// bandage-ignore-next-line high-complexity -- SSE rule dispatcher groups related checks in one pass
 priv fn lint_sse_internal(blocks: Vec<SseEventBlock>, page_syms: Option<HtmlSymbols>) -> Vec<Finding> {
     let findings: Vec<Finding> = []
     for blk in blocks {
@@ -271,8 +269,7 @@ priv fn lint_sse_internal(blocks: Vec<SseEventBlock>, page_syms: Option<HtmlSymb
             let trimmed = sig_json.trim()
             let valid_obj = trimmed.starts_with("{") && trimmed.ends_with("}")
             if valid_obj {
-                let ok: Option<str> = try std.json.format_pretty(trimmed.clone())
-                if ok is .None {
+                if !datastar.is_json_object(trimmed) {
                     valid_obj = false
                 }
             }

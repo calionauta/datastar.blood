@@ -42,6 +42,15 @@ pub fn is_local_path(path: str) -> bool {
 
 pub fn escape_js_single(s: str) -> str {
     let raw = std.bytes.of_str(s)
+    let probe = raw.view_of()
+    let dirty = false
+    let pi: u64 = 0
+    while pi < probe.len() {
+        let c = probe[pi]
+        if c == '\\' || c == '\'' || c == '\n' || c == '\r' { dirty = true; break }
+        pi += 1
+    }
+    if !dirty { return s.clone() }
     let bytes = raw.view_of()
     let b = std.text.Builder.new()
     for c in bytes {

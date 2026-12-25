@@ -1,0 +1,78 @@
+namespace datastar.bench
+
+// Micro-benchmarks for the request-path hot spots: JS bundle serving, SSE writer,
+// signals JSON validation, attribute building, and the HTML linter.
+
+const SAMPLE_SIGNALS_JSON: str = "{\"count\":42,\"label\":\"iniciar sessao\",\"active\":true,\"tags\":[\"a\",\"b\",\"c\"],\"nested\":{\"n0\":0,\"n1\":1,\"n2\":2,\"n3\":3,\"n4\":4,\"n5\":5,\"n6\":6,\"n7\":7,\"n8\":8,\"n9\":9},\"items\":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20]}"
+
+const SAMPLE_HTML: str = "<div id=\"app\" data-signals=\"{count:0}\" data-on:click=\"@get('/api/items')\"><form data-on:submit__prevent=\"@post('/save')\"><input type=\"text\" data-bind=\"name\"><button type=\"submit\">Save</button></form><span data-text=\"$$count\"></span><span data-show=\"$$count > 0\" data-class:active=\"$$count > 10\"></span></div>"
+
+pub fn bench_datastar_js(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    while b.step() {
+        let js = datastar.datastar_js()
+        acc = acc.wrapping_add(std.text.len(js))
+    }
+    acc
+}
+
+pub fn bench_patch_elements_event(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    while b.step() {
+        let w = datastar.SseWriter.new()
+        w.patch_elements("<div id=\"a\">hello</div>", datastar.PatchElementsOptions {})
+        let out = w.finish()
+        acc = acc.wrapping_add(std.text.len(out))
+    }
+    acc
+}
+
+pub fn bench_patch_elements_sse_event(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    while b.step() {
+        let ev = datastar.patch_elements_sse_event("<div id=\"a\">hello</div>", datastar.PatchElementsOptions {})
+        acc = acc.wrapping_add(std.text.len(ev.data))
+    }
+    acc
+}
+
+pub fn bench_try_patch_signals(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    while b.step() {
+        let w = datastar.SseWriter.new()
+        let ok = try { w.try_patch_signals(SAMPLE_SIGNALS_JSON, datastar.PatchSignalsOptions {})?; true } catch { _ => false }
+        if ok {
+            let out = w.finish()
+            acc = acc.wrapping_add(std.text.len(out))
+        }
+    }
+    acc
+}
+
+pub fn bench_read_signals_json(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    while b.step() {
+        let raw = datastar.read_signals_json("POST", "", SAMPLE_SIGNALS_JSON) ?? ""
+        acc = acc.wrapping_add(std.text.len(raw))
+    }
+    acc
+}
+
+pub fn bench_attr_text(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    while b.step() {
+        let a = datastar.attr_text("$$count + 1")
+        acc = acc.wrapping_add(std.text.len(a))
+    }
+    acc
+}
+
+pub fn bench_lint_html(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    let cfg = datastar.lint.LintConfig {}
+    while b.step() {
+        let fs = datastar.lint.lint_html(SAMPLE_HTML, cfg.clone())
+        acc = acc.wrapping_add(fs.len())
+    }
+    acc
+}

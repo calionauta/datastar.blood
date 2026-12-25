@@ -55,14 +55,30 @@ pub struct SseEvent {
 pub struct SseWriter {
     priv buf: std.text.Builder,
     priv events_buf: Vec<SseEvent>,
+    priv render_text: bool,
 }
 
 pub fn SseWriter.new() -> SseWriter {
-    SseWriter { buf: std.text.Builder.new(), events_buf: [] }
+    SseWriter { buf: std.text.Builder.new(), events_buf: [], render_text: true }
+}
+
+priv fn SseWriter.new_events_only() -> SseWriter {
+    SseWriter { buf: std.text.Builder.new(), events_buf: [], render_text: false }
+}
+
+priv fn has_ctrl_break(probe: [u8]) -> bool {
+    let i: u64 = 0
+    while i < probe.len() {
+        let b = probe[i]
+        if b == '\r' || b == '\n' || b == '\0' { return true }
+        i += 1
+    }
+    false
 }
 
 priv fn one_line(s: str) -> str {
     let raw = std.bytes.of_str(s)
+    if !has_ctrl_break(raw.view_of()) { return s.clone() }
     let out = std.bytes.Bytes.new()
     for b in raw.view_of() {
         if b == '\r' || b == '\n' || b == '\0' {
@@ -71,22 +87,19 @@ priv fn one_line(s: str) -> str {
             out.push_byte(b)
         }
     }
-    let tb = std.text.Builder.new()
-    tb.push_utf8_lossy(out.view_of())
-    tb.finish()
+    std.text.from_utf8_lossy(out.view_of())
 }
 
 priv fn strip_id_ctrl(s: str) -> str {
     let raw = std.bytes.of_str(s)
+    if !has_ctrl_break(raw.view_of()) { return s.clone() }
     let out = std.bytes.Bytes.new()
     for b in raw.view_of() {
         if b != '\r' && b != '\n' && b != '\0' {
             out.push_byte(b)
         }
     }
-    let tb = std.text.Builder.new()
-    tb.push_utf8_lossy(out.view_of())
-    tb.finish()
+    std.text.from_utf8_lossy(out.view_of())
 }
 
 priv fn strip_cr(line: str) -> str {
@@ -98,6 +111,10 @@ priv fn strip_cr(line: str) -> str {
 }
 
 priv fn push_prefixed_lines(mut out: Vec<str>, prefix: str, text: str) {
+    if !text.contains("\n") && !text.contains("\r") {
+        out.push("${prefix}${text}")
+        return
+    }
     let lines = text.split("\n")
     for raw_line in lines {
         let clean = strip_cr(raw_line)
@@ -161,26 +178,34 @@ pub fn SseWriter.send(mut w: SseWriter, event_type: EventType, data_lines: Vec<s
     } else {
         0
     }
-    w.buf.push_str("event: $ev_name\n")
-    if !clean_id.is_empty() {
-        w.buf.push_str("id: $clean_id\n")
+    let data = if data_lines.len() == 1 {
+        data_lines[0].clone()
+    } else {
+        let db = std.text.Builder.new()
+        for i in 0..data_lines.len() {
+            if i > 0 { db.push_byte('\n') }
+            db.push_str(data_lines[i])
+        }
+        db.finish()
     }
-    if retry_out > 0 {
-        w.buf.push_str("retry: $retry_out\n")
+    if w.render_text {
+        w.buf.push_str("event: $ev_name\n")
+        if !clean_id.is_empty() {
+            w.buf.push_str("id: $clean_id\n")
+        }
+        if retry_out > 0 {
+            w.buf.push_str("retry: $retry_out\n")
+        }
+        for i in 0..data_lines.len() {
+            w.buf.push_str("data: ${data_lines[i]}\n")
+        }
+        w.buf.push_str("\n")
     }
-    let data_buf = std.text.Builder.new()
-    for i in 0..data_lines.len() {
-        let line = data_lines[i]
-        w.buf.push_str("data: $line\n")
-        if i > 0 { data_buf.push_byte('\n') }
-        data_buf.push_str(line)
-    }
-    w.buf.push_str("\n")
     w.events_buf.push(SseEvent {
         event: ev_name.clone(),
         id: clean_id,
         retry_ms: retry_out,
-        data: data_buf.finish(),
+        data: data,
     })
 }
 
@@ -303,7 +328,7 @@ pub fn SseWriter.execute_script(mut w: SseWriter, script: str, opts: ExecuteScri
     let tag = std.text.Builder.new()
     tag.push_str("<script")
     for attr in opts.attributes {
-        tag.push_str(" ${attr.0}=\"${attr.1}\"")
+        tag.push_str(" ${attr.0}=\"${esc_attr_val(attr.1)}\"")
     }
     if opts.auto_remove {
         tag.push_str(" data-effect=\"el.remove()\"")
@@ -318,14 +343,17 @@ pub fn SseWriter.execute_script(mut w: SseWriter, script: str, opts: ExecuteScri
     })
 }
 
+priv fn ascii_lc(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+}
+
 priv fn has_html_id_attr(html: str) -> bool {
-    let lower = ascii_lower(html)
-    let raw = std.bytes.of_str(lower)
+    let raw = std.bytes.of_str(html)
     let bytes = raw.view_of()
     let n = bytes.len()
     let i: u64 = 0
-    while i + 3 < n {
-        if bytes[i] == 'i' && bytes[i + 1] == 'd' && bytes[i + 2] == '=' {
+    while i + 2 < n {
+        if ascii_lc(bytes[i]) == 'i' && ascii_lc(bytes[i + 1]) == 'd' && bytes[i + 2] == '=' {
             if i == 0 || bytes[i - 1] == ' ' || bytes[i - 1] == '\t' || bytes[i - 1] == '\n' || bytes[i - 1] == '\r' {
                 return true
             }
@@ -359,6 +387,16 @@ pub fn SseWriter.try_patch_elements(
     if !needs_sel && !has_sel && !has_html_id_attr(elements) {
         fail DatastarError.missing_element_id("mode '${opts.mode.as_str()}' without selector requires an id=\"...\" attribute on the element")
     }
+    if opts.mode is .Remove {
+        if !elements.is_empty() {
+            fail DatastarError.ignored_remove_elements("mode 'remove' ignores the elements payload, got ${elements.len()} bytes")
+        }
+        if opts.use_view_transition {
+            fail DatastarError.ignored_remove_elements("use_view_transition is ignored when mode is 'remove'")
+        }
+    } else if elements.trim().is_empty() {
+        fail DatastarError.empty_elements("mode '${opts.mode.as_str()}' requires non-empty elements HTML")
+    }
     w.patch_elements(elements, opts)
 }
 
@@ -377,12 +415,11 @@ pub fn SseWriter.try_patch_signals(
     if t.is_empty() {
         fail DatastarError.non_object_signals("signals payload is empty")
     }
-    try {
-        let _ = std.json.format_pretty(t.clone())?
-    } catch {
-        _ => fail DatastarError.invalid_json("signals payload is not valid JSON")
+    if !is_valid_json(t) {
+        fail DatastarError.invalid_json("signals payload is not valid JSON")
     }
-    if !t.starts_with("{") || !t.ends_with("}") {
+    // Valid JSON starting with '{' can only be an object.
+    if !t.starts_with("{") {
         fail DatastarError.non_object_signals("signals payload must be a JSON object, got '$t'")
     }
     w.patch_signals(signals_json, opts)
@@ -397,11 +434,12 @@ pub fn SseWriter.try_execute_script(
     if script.trim().is_empty() {
         fail DatastarError.empty_script("script body must not be empty")
     }
-    if opts.auto_remove {
-        for attr in opts.attributes {
-            if ascii_lower(attr.0.trim()) == "data-effect" {
-                fail DatastarError.duplicate_script_attr("auto_remove already emits data-effect=\"el.remove()\"")
-            }
+    for attr in opts.attributes {
+        if !is_html_attr_name(attr.0) {
+            fail DatastarError.invalid_attribute("script attribute name '${attr.0}' is not a valid HTML attribute name")
+        }
+        if opts.auto_remove && ascii_lower(attr.0.trim()) == "data-effect" {
+            fail DatastarError.duplicate_script_attr("auto_remove already emits data-effect=\"el.remove()\"")
         }
     }
     w.execute_script(script, opts)
@@ -463,25 +501,25 @@ pub fn execute_script_event(script: str, opts: ExecuteScriptOptions) -> str {
 }
 
 pub fn patch_elements_sse_event(elements: str, opts: PatchElementsOptions) -> SseEvent {
-    let w = SseWriter.new()
+    let w = SseWriter.new_events_only()
     w.patch_elements(elements, opts)
     w.into_events()[0].clone()
 }
 
 pub fn patch_signals_sse_event(signals_json: str, opts: PatchSignalsOptions) -> SseEvent {
-    let w = SseWriter.new()
+    let w = SseWriter.new_events_only()
     w.patch_signals(signals_json, opts)
     w.into_events()[0].clone()
 }
 
 pub fn remove_elements_sse_event(selector: str, opts: SseEventOptions) -> SseEvent {
-    let w = SseWriter.new()
+    let w = SseWriter.new_events_only()
     w.remove_elements(selector, opts)
     w.into_events()[0].clone()
 }
 
 pub fn execute_script_sse_event(script: str, opts: ExecuteScriptOptions) -> SseEvent {
-    let w = SseWriter.new()
+    let w = SseWriter.new_events_only()
     w.execute_script(script, opts)
     w.into_events()[0].clone()
 }

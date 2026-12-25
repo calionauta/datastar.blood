@@ -10,6 +10,15 @@ priv fn hex_val(b: u8) -> Option<u8> {
 /// Decode a URL-encoded query component (`%XX` and `+` -> space).
 pub fn url_decode(s: str) -> str {
     let raw = std.bytes.of_str(s)
+    let probe = raw.view_of()
+    let mut_i: u64 = 0
+    let mut_plain = true
+    while mut_i < probe.len() {
+        let b = probe[mut_i]
+        if b == '%' || b == '+' { mut_plain = false; break }
+        mut_i += 1
+    }
+    if mut_plain { return s.clone() }
     let bytes = raw.view_of()
     let n = bytes.len()
     let out = std.bytes.Bytes.new()
@@ -35,9 +44,7 @@ pub fn url_decode(s: str) -> str {
             i += 1
         }
     }
-    let tb = std.text.Builder.new()
-    tb.push_utf8_lossy(out.view_of())
-    tb.finish()
+    std.text.from_utf8_lossy(out.view_of())
 }
 
 /// Look up and URL-decode a single query parameter from a raw query string (no leading `?`).
@@ -65,6 +72,50 @@ pub fn is_datastar_request_header(header_val: Option<str>) -> bool {
     }
 }
 
+priv fn trailing_ws_only(src: [u8], from: u64) -> bool {
+    let i: u64 = from
+    while i < src.len() {
+        let b = src[i]
+        if b != ' ' && b != '\t' && b != '\n' && b != '\r' { return false }
+        i += 1
+    }
+    true
+}
+
+/// Validate that `s` is exactly one well-formed JSON value (trailing whitespace allowed).
+/// Pure cursor pass: no tree or pretty-printed copy is allocated.
+pub fn is_valid_json(s: str) -> bool {
+    let raw = std.bytes.of_str(s)
+    let c = std.json.Cursor.new(raw.view_of())
+    try {
+        let k = c.kind()?
+        match k {
+            .Null | .Bool | .Number | .Str | .Array | .Object => {}
+        }
+        c.skip_value()?
+        c.at_end() || trailing_ws_only(raw.view_of(), c.offset())
+    } catch {
+        _ => false
+    }
+}
+
+/// Validate that `s` is exactly one JSON object (`{...}`), nothing else.
+pub fn is_json_object(s: str) -> bool {
+    let raw = std.bytes.of_str(s)
+    let c = std.json.Cursor.new(raw.view_of())
+    try {
+        let k = c.kind()?
+        match k {
+            .Object => {}
+            _ => return false
+        }
+        c.skip_value()?
+        c.at_end() || trailing_ws_only(raw.view_of(), c.offset())
+    } catch {
+        _ => false
+    }
+}
+
 /// Extract raw Datastar signal JSON string without validating it:
 /// - `GET`, `DELETE`, `HEAD`: URL-decoded `datastar` query parameter
 /// - `POST`, `PUT`, `PATCH`, `QUERY`, etc.: request body
@@ -84,12 +135,10 @@ pub fn read_signals_json(method: str, query: str, body: str) -> str fails { Data
     if raw.trim().is_empty() {
         fail DatastarError.missing_signals("missing Datastar signals payload")
     }
-    try {
-        let _ = std.json.format_pretty(raw.clone())?
-    } catch {
-        _ => fail DatastarError.invalid_json("invalid Datastar signals JSON")
+    if !is_valid_json(raw) {
+        fail DatastarError.invalid_json("invalid Datastar signals JSON")
     }
-    move raw
+    raw
 }
 
 /// Extract and decode incoming Datastar signals directly into any `@derive(std.Json)` type.
