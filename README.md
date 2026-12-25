@@ -14,7 +14,7 @@ Or in `package.blood`:
 ```blood
 Dep {
     name: "datastar"
-    source: .Git { url: "https://github.com/calionauta/datastar.blood.git", tag: "v0.3.0" }
+    source: .Git { url: "https://github.com/calionauta/datastar.blood.git", tag: "v0.6.0" }
     caps: []
 }
 ```
@@ -132,7 +132,22 @@ Every fallible helper returns `fails { datastar.DatastarError }` (`?` at the cal
 
 Signals are values (`Sig`), never raw strings inside expressions, so you cannot mistype a signal name at a binding site: every attribute builder takes a `Sig`, and `Signals.attr()` emits `data-signals` from the same handles the markup uses. Seed defaults from a struct with `@derive(std.Json)` via `signals_from(value)`.
 
-Scope note: the guarantee is by handle, not by struct reflection. A typo at declaration (`sig("cuont", "0")` / `SignalName.parse`) fails at runtime with `INVALID_SIGNAL_NAME`, not at compile time — Blood's `@derive` model lets a deriver emit only the functions declared in its trait, so per-field generated accessors (`counter.count_ref()`) cannot be produced. Struct fields are still the single source for the initial JSON payload (`signals_from`).
+Add `@derive(datastar.Signals)` to the JSON state struct: the deriver emits a companion `CounterSignals.Signals` struct with one `datastar.html.Sig` field per field of the target, built by `CounterSignals.Signals.of(counter)`. A misspelt field (`refs.cuont`) is a compile error with a did-you-mean, and `Signals.add(sig, default_json)` registers the derived handle with the same validation as `Signals.sig`.
+
+```blood
+@derive(std.Json, datastar.Signals)
+struct CounterSignals {
+    count: i64,
+    name: str,
+}
+
+let refs = CounterSignals.Signals.of(CounterSignals { count: 0, name: "" })
+let s = datastar.html.Signals.new()
+let count = s.add(refs.count, "0")?
+let name = s.add(refs.name, "\"\"")?
+```
+
+Dynamic names built at runtime still go through `s.sig(name, default_json)?` and `SignalName.parse`, which fail with `INVALID_SIGNAL_NAME`; derived fields are the compile-checked path.
 
 ```blood
 let s = datastar.html.Signals.new()
@@ -160,7 +175,11 @@ Fail-fast contracts: `el(tag)` rejects non-lowercase/invalid tag names, `El.attr
 
 ### `bloodstream` (`pkg/stream`) — typed signal frames for Blood-to-Blood UIs
 
-Workspace member for apps whose client is compiled from Blood (`pkg/ui.web`, Wasm) and whose server is Blood (`pkg/http`, SSE): one `@derive(std.Json)` struct on both ends, no attribute strings. Scope: protocol only — `patch_signals`, `read_patch`, `encode_sse`; both fail fast with `WRONG_EVENT` for a non-`datastar-patch-signals` event. Transport attach (`pkg/http` `SseHub`, `pkg/ui.web` fetch reader) is not shipped here.
+Workspace member for apps whose client is compiled from Blood (`pkg/ui.web`, Wasm) and whose server is Blood (`pkg/http`, SSE): one `@derive(std.Json)` struct on both ends, no attribute strings. It stays pure (`deps` only on `datastar`) and carries the protocol: `patch_signals`, `read_patch`, `encode_sse`; both fail fast with `WRONG_EVENT` for a non-`datastar-patch-signals` event.
+
+The `http` attachment lives in a separate standalone package, `integrations/http` (`bloodstream-http`), so the root package keeps `deps: []`, `caps: []` and this workspace member stays pure. It maps `datastar.SseEvent` to `http.SseFrame` and publishes/subscribes through the real `http.SseHub` service: `frame`, `publish`, `publish_signals`, `publish_typed`, `join`, `send`, `join_with`, `leave`. `frame` refuses non-zero `retry_ms` (an `http.SseFrame` has no retry field) instead of dropping it silently.
+
+`ui.web` wasm modules are zero-import by design (`pkg/ui/web/js/window.js` instantiates with `{}` and throws on any import), so no SSE client can live inside a `ui.web` app; the host JavaScript owns the transport and feeds events into the Blood client, where `bloodstream.read_patch<T>` turns each event into the typed state struct.
 
 ```blood
 let ev = bloodstream.patch_signals(Counter { count: 3, label: "hi" }, datastar.PatchSignalsOptions {})
@@ -168,7 +187,7 @@ let back = bloodstream.read_patch<Counter>(ev)?
 let sse = bloodstream.encode_sse(ev)?
 ```
 
-The root package stays `deps: []`, `caps: []`; the member depends only on `datastar`.
+The root package stays `deps: []`, `caps: []`; `pkg/stream` depends only on `datastar`. `integrations/http` is its own workspace (deps `datastar` at the matching release tag + `http`), checked and tested from its own directory with `blood check && blood test`.
 
 ## Performance & Fail-Fast Inputs (v0.5.0)
 
@@ -215,6 +234,7 @@ Fail-fast additions so mistakes surface at the call site instead of as a silent 
 
 ```sh
 blood check && blood test && bandage --fail-on warn
+(cd integrations/http && blood check && blood test)
 ```
 
 Runs across the workspace: `src/datastar_tests.blood` (all **20 official Datastar SDK ADR golden conformance test vectors**, typed builders, strict `SseWriter.try_*` validators, `compat` shims, `html` builder, fail-fast validators, and a rendered page using every `compat` helper asserted lint-clean with `strict_pro: true`), `src/lint_tests.blood` (HTML/SSE/cross-reference rules, suppression policy, `PRO_ATTR` shim hints and `code_help`), and `pkg/stream/src/stream_tests.blood` (typed signal frames round-trip). `blood bench` runs `src/bench.blood`.

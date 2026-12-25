@@ -1,0 +1,87 @@
+namespace datastar
+
+/// `@derive(datastar.Signals)` on a struct emits a companion `TypeName.Signals` struct
+/// with one `datastar.html.Sig` field per target field, plus `TypeName.Signals.of(value)`
+/// returning it. Reading `refs.<field>` is then checked by the compiler: a misspelt
+/// signal name cannot compile.
+@deriver(datastar.derive_signals, outputs: ["struct {T}.Signals", "fn {T}.Signals.of"], uses: [datastar.html.Sig, datastar.html.sig_const])
+pub trait Signals {}
+
+priv fn ds_refuse(field: str, reason: str) -> std.meta.Refused {
+    std.meta.Refused { field: field.clone(), reason: reason.clone() }
+}
+
+priv fn ds_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let info = std.meta.def_info(s, s.target)
+    let std.meta.DefShape.Struct { linear: _, fields } = info.shape else {
+        fail ds_refuse("", "@derive(datastar.Signals) requires a struct with named fields")
+    }
+    if fields.len() == 0u64 {
+        fail ds_refuse("", "@derive(datastar.Signals) requires at least one field")
+    }
+    let sig_def = std.meta.declared_use(s, "datastar.html.Sig")?
+    let sig_fn = std.meta.declared_use(s, "datastar.html.sig_const")?
+    let b = std.meta.builder(s)
+    let target_ty = std.meta.push_ty(
+        mut b,
+        std.meta.TyNode.Named { def: s.target, args: std.Vec.new<std.meta.Ty>() },
+    )
+    let companion_ty = std.meta.push_ty(mut b, std.meta.TyNode.Emitted { item: 0u64 })
+    let sig_ty = std.meta.named_ty(mut b, sig_def)
+    let companion_name = info.name.concat(".Signals")
+
+    let sfields: Vec<std.meta.StructField> = Vec.with_capacity<std.meta.StructField>(fields.len())
+    let inits: Vec<std.meta.FieldInit> = Vec.with_capacity<std.meta.FieldInit>(fields.len())
+    for i: u64 in 0u64..fields.len() {
+        let f = fields[i]
+        sfields.push(std.meta.StructField { name: f.name.clone(), ty: sig_ty })
+        let fname = f.name.clone()
+        let lit: std.meta.Expr = quote { $fname }
+        let val: std.meta.Expr = std.meta.push_expr(
+            mut b,
+            std.meta.ExprNode.Call {
+                callee: sig_fn,
+                type_args: std.Vec.new<std.meta.Ty>(),
+                has_member: false,
+                member: "",
+                args: [std.meta.read_arg(lit)],
+            },
+        )
+        inits.push(std.meta.FieldInit { name: f.name.clone(), value: val })
+    }
+    let body: std.meta.Expr = std.meta.push_expr(
+        mut b,
+        std.meta.ExprNode.StructInit {
+            ty: std.meta.emitted_def(0u64),
+            type_args: std.Vec.new<std.meta.Ty>(),
+            fields: inits,
+        },
+    )
+    let self_param = std.meta.ParamSig {
+        name: "self".clone(),
+        ty: target_ty,
+        convention: .Read,
+        attrs: std.Vec.new<std.meta.AttrArg>(),
+        refined: .None,
+    }
+    std.meta.items(b, [
+        std.meta.Item.Struct { name: companion_name.clone(), fields: sfields },
+        std.meta.Item.Fn {
+            name: companion_name.concat(".of"),
+            params: [self_param],
+            return_type: companion_ty,
+            needs: std.Vec.new<std.meta.Ty>(),
+            overflow: .Default,
+            body,
+        },
+    ])
+}
+
+@budget(max_steps: 500000)
+pub fn derive_signals(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try {
+        ds_build(s)?
+    } catch {
+        std.meta.Refused { field, reason } => .Refuse { field, reason },
+    }
+}

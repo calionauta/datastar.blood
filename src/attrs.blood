@@ -65,6 +65,11 @@ priv fn is_sig_cont(b: u8) -> bool {
     is_sig_start(b) || (b >= '0' && b <= '9')
 }
 
+/// Trusted constructor for compile-time-known names (`@derive(datastar.Signals)` expansions).
+pub fn SignalName.const_name(raw: str) -> SignalName {
+    SignalName { raw: raw.clone() }
+}
+
 pub fn SignalName.parse(name: str) -> SignalName fails { DatastarError } {
     let t = name.trim()
     if t.is_empty() {

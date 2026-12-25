@@ -191,3 +191,23 @@ pub fn El.render(e: El) -> str {
     b.push_byte('>')
     b.finish()
 }
+
+/// Signal handle for a compile-time-known field name; used by `@derive(datastar.Signals)` expansions.
+pub fn sig_const(name: str) -> Sig {
+    Sig { name: datastar.SignalName.const_name(name) }
+}
+
+/// Register a derived `Sig` in this page's collector, validating the default JSON and rejecting duplicates.
+pub fn Signals.add(mut s: Signals, sig: Sig, default_json: str) -> Sig fails { datastar.DatastarError } {
+    let name = sig.name()
+    for p in s.pairs {
+        if p.0 == name {
+            fail datastar.DatastarError.duplicate_signal("signal '$name' is already declared in this Signals collector")
+        }
+    }
+    if !datastar.is_valid_json(default_json) {
+        fail datastar.DatastarError.invalid_json("signal '$name' default is not valid JSON: '$default_json'")
+    }
+    s.pairs.push((name, default_json.clone()))
+    sig.clone()
+}

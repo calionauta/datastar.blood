@@ -463,3 +463,26 @@ test "compat and html output stays lint-clean under strict_pro" {
     let fs = datastar.lint.lint_html(html, cfg)
     assert fs.is_empty()
 }
+
+@derive(std.Json, datastar.Signals)
+struct SignalProbe {
+    count: i64,
+    label: str,
+}
+
+test "derive datastar.Signals gives compile-checked per-field handles" {
+    let c = SignalProbe { count: 0, label: "" }
+    let refs = SignalProbe.Signals.of(c)
+    let s = datastar.html.Signals.new()
+    let count = s.add(refs.count, "0")?
+    let label = s.add(refs.label, "\"\"")?
+    assert count.expr() == "$$count"
+    assert count.text_attr() == "data-text=\"$$count\""
+    assert label.bind_attr() == "data-bind=\"label\""
+    let d = datastar.html.el("div")?
+    d.attr(s.attr())?
+    d.attr(count.text_attr())?
+    assert d.render().contains("data-text=\"$$count\"")
+    let dup: Option<datastar.html.Sig> = try { s.add(refs.count, "0")? }
+    assert dup is .None
+}
