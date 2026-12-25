@@ -1,2 +1,0 @@
-namespace bloodstream.http
-pub fn ping() -> u64 { 1u64 }
