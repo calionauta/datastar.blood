@@ -30,6 +30,7 @@ pub fn known_codes() -> Vec<str> {
         "SUPPRESS_NO_REASON",
         "SUPPRESS_UNKNOWN_CODE",
         "SUPPRESS_UNUSED",
+        "ALLOW_REDUNDANT_CORE",
     ]
 }
 
@@ -81,7 +82,7 @@ pub fn code_help(code: str) -> str {
         "CROSSREF_ORPHAN_SELECTOR" =>
             "CROSSREF_ORPHAN_SELECTOR: an SSE patch selector targets an id/selector that is not present in the page HTML. Fix the selector or render the target in the page."
         "CLIENT_BOUND_SIGNAL_WRITTEN" =>
-            "CLIENT_BOUND_SIGNAL_WRITTEN: a server patch_signals writes a signal that a form control two-way binds (data-bind), clobbering live user input. Seed it once with onlyIfMissing: true or send a different signal."
+            "CLIENT_BOUND_SIGNAL_WRITTEN: a server patch_signals writes a signal that a form control two-way binds (data-bind), clobbering live user input. Seed it once with onlyIfMissing: true, scope a LintAllow with target: \"<signal>\", or send a different signal."
         "SUPPRESS_BLOCKED" =>
             "SUPPRESS_BLOCKED: this rule can never be suppressed because its failure mode is silent. Fix the markup or the SSE payload instead."
         "SUPPRESS_NO_REASON" =>
@@ -90,6 +91,8 @@ pub fn code_help(code: str) -> str {
             "SUPPRESS_UNKNOWN_CODE: the LintAllow names a code that datastar.lint does not emit. Call datastar.lint.known_codes() for the exact list."
         "SUPPRESS_UNUSED" =>
             "SUPPRESS_UNUSED: a LintAllow matched no finding on this input. Delete the stale entry so suppressions stay honest."
+        "ALLOW_REDUNDANT_CORE" =>
+            "ALLOW_REDUNDANT_CORE: LintConfig.allowed_data_attrs lists a built-in core Datastar attribute (such as data-nonce). Remove it so config stays minimal and accurate."
         _ => "unknown diagnostic code '${code}'. Call datastar.lint.known_codes() for the exact list."
     }
 }

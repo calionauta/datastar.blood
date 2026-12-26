@@ -191,7 +191,7 @@ test "lint PRO_ATTR points agents to the free compat shim and code_help explains
     assert help.contains("data-match-media -> datastar.compat.match_media_signal")
     assert datastar.lint.code_help("nope").contains("known_codes")
     let codes = datastar.lint.known_codes()
-    assert codes.len() == 27
+    assert codes.len() == 28
     for c in codes {
         assert datastar.lint.is_known_code(c)
         assert datastar.lint.code_help(c).contains(c)
@@ -200,4 +200,39 @@ test "lint PRO_ATTR points agents to the free compat shim and code_help explains
     let json = datastar.lint.findings_to_json(fs)
     assert json.contains("\"help\":")
     assert json.contains("datastar.compat")
+}
+
+test "lint supports scoped LintAllow.target wildcard prefixes match-media ALLOW_REDUNDANT_CORE and assert_clean" {
+    let page = "<div id=\"app\" data-tl-node=\"1\" data-tl-detail=\"2\" data-match-media=\"(min-width: 48rem)\"><input data-bind=\"speech\" /><input data-bind=\"draft\" /></div>"
+    let w = datastar.SseWriter.new_text()
+    w.patch_signals("{\"speech\":\"\",\"draft\":\"clobbered\"}", datastar.PatchSignalsOptions {})
+    let cfg = datastar.lint.LintConfig {
+        strict_pro: true,
+        allowed_data_attrs: ["data-nonce", "data-tl-*"],
+        allows: [
+            datastar.lint.LintAllow {
+                code: "CLIENT_BOUND_SIGNAL_WRITTEN",
+                target: "speech",
+                reason: "clear submitted speech draft",
+            },
+        ],
+    }
+    let fs = datastar.lint.lint_exchange(page, w.finish(), cfg)
+    assert has_code(fs, "ALLOW_REDUNDANT_CORE")
+    assert has_code(fs, "PRO_ATTR")
+    assert has_code(fs, "CLIENT_BOUND_SIGNAL_WRITTEN")
+    assert !has_code(fs, "UNKNOWN_ATTR")
+    let bound_hits: i64 = 0
+    for f in fs {
+        if f.code == "CLIENT_BOUND_SIGNAL_WRITTEN" {
+            assert f.target == "draft"
+            bound_hits += 1
+        }
+    }
+    assert bound_hits == 1
+
+    let warn_only = datastar.lint.lint_html("<div data-unknown=\"1\"></div>", datastar.lint.LintConfig {})
+    datastar.lint.assert_no_errors(warn_only)?
+    let strict_res: Option<()> = try { datastar.lint.assert_clean(warn_only)? }
+    assert strict_res is .None
 }

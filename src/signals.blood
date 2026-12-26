@@ -142,8 +142,12 @@ pub fn read_signals_json(method: str, query: str, body: str) -> str fails { Data
 }
 
 /// Extract and decode incoming Datastar signals directly into any `@derive(std.Json)` type.
+/// Parses JSON in a single pass (fails fast with `MISSING_SIGNALS` or `INVALID_JSON`).
 pub fn read_signals<T: std.Json>(method: str, query: str, body: str) -> T fails { DatastarError } {
-    let raw = read_signals_json(method, query, body)?
+    let raw = read_signals_raw(method, query, body)
+    if raw.trim().is_empty() {
+        fail DatastarError.missing_signals("missing Datastar signals payload")
+    }
     try {
         std.json.decode<T>(raw)?
     } catch {

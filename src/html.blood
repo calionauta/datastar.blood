@@ -126,6 +126,18 @@ priv fn is_void_tag(tag: str) -> bool {
 
 fn escape_text_into(mut b: std.text.Builder, s: str) {
     let raw = std.bytes.of_str(s)
+    let probe = raw.view_of()
+    let dirty = false
+    let i: u64 = 0
+    while i < probe.len() {
+        let c = probe[i]
+        if c == '&' || c == '<' || c == '>' { dirty = true; break }
+        i += 1
+    }
+    if !dirty {
+        b.push_str(s)
+        return
+    }
     for c in raw.view_of() {
         match c {
             '&' => b.push_str("&amp;")
@@ -205,9 +217,10 @@ pub fn Signals.add(mut s: Signals, sig: Sig, default_json: str) -> Sig fails { d
             fail datastar.DatastarError.duplicate_signal("signal '$name' is already declared in this Signals collector")
         }
     }
-    if !datastar.is_valid_json(default_json) {
-        fail datastar.DatastarError.invalid_json("signal '$name' default is not valid JSON: '$default_json'")
+    let def = default_json.trim()
+    if def.is_empty() || !datastar.is_valid_json(def) {
+        fail datastar.DatastarError.invalid_json("signal '$name' default is not valid JSON: '$def'")
     }
-    s.pairs.push((name, default_json.clone()))
+    s.pairs.push((name, def.clone()))
     sig.clone()
 }

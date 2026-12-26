@@ -128,10 +128,25 @@ priv fn is_core_attr(base: str) -> bool {
     }
 }
 
+priv fn is_allowed_data_attr(allowed: Vec<str>, lower_name: str) -> bool {
+    for entry in allowed {
+        let e = datastar.ascii_lower(entry.trim())
+        if e.is_empty() { continue }
+        if e.ends_with("*") {
+            let prefix = e[0..e.len() - 1].clone()
+            if lower_name.starts_with(prefix) { return true }
+        } else if e == lower_name {
+            return true
+        }
+    }
+    false
+}
+
 priv fn is_pro_attr(base: str) -> bool {
     match base {
         "animate"
         | "custom-validity"
+        | "match-media"
         | "on-raf"
         | "on-resize"
         | "persist"
@@ -145,6 +160,7 @@ priv fn is_pro_attr(base: str) -> bool {
 
 /// Pro-only `@action(` call inside an expression, if any.
 priv fn find_pro_action(expr: str) -> Option<str> {
+    if !expr.contains("@") { return .None }
     let names: [str; 3] = ["clipboard", "fit", "intl"]
     for n in names {
         if expr.contains("@$n(") { return .Some(n.clone()) }
@@ -216,9 +232,13 @@ priv fn suggest_typo(base: str) -> Option<str> {
         "on-interval", "on-signal-patch", "on-signal-patch-filter", "preserve-attr",
         "ref", "show", "signals", "style", "text",
     ]
+    let bl = base.len()
     let best = ""
     let best_d: u64 = 3
     for cand in candidates {
+        let cl = cand.len()
+        let diff = if bl > cl { bl - cl } else { cl - bl }
+        if diff > 2 { continue }
         let d = edit_distance(base, cand)
         if d > 0 && d < best_d {
             best_d = d
@@ -269,6 +289,14 @@ priv fn is_foreign_attr(name_lower: str) -> bool {
 
 /// Extract base name, optional `:key`, and `__modifiers` from a `data-*` attribute name.
 priv fn split_datastar_attr(after_data: str) -> (str, str, Vec<str>) {
+    if !after_data.contains("__") {
+        let colon: Option<u64> = try after_data.find(":")
+        let (base, key) = match colon {
+            .Some(ci) => (datastar.ascii_lower(after_data[0..ci].clone()), after_data[ci + 1..after_data.len()].clone())
+            .None => (datastar.ascii_lower(after_data.clone()), "")
+        }
+        return (base, key, [])
+    }
     let mod_parts = after_data.split("__")
     let head = mod_parts[0]
     let mods: Vec<str> = []
@@ -515,7 +543,7 @@ priv fn scan_html(html: str, cfg: LintConfig, run_rules: bool) -> (Vec<Finding>,
                             "expression uses Datastar Pro action '@$act'",
                             fix,
                         ))
-                    } else if !is_core_attr(base) && !contains_str(cfg.allowed_data_attrs, lower_name) {
+                    } else if !is_core_attr(base) && !is_allowed_data_attr(cfg.allowed_data_attrs, lower_name) {
                         match suggest_typo(base) {
                             .Some(sug) => {
                                 findings.push(Finding.new(
@@ -528,11 +556,12 @@ priv fn scan_html(html: str, cfg: LintConfig, run_rules: bool) -> (Vec<Finding>,
                                 ))
                             }
                             .None => {
-                                findings.push(Finding.new(
+                                findings.push(Finding.new_targeted(
                                     "UNKNOWN_ATTR",
                                     .Warning,
                                     a.line,
                                     a.col,
+                                    lower_name,
                                     "unknown data-* attribute '${a.name}'",
                                     "Fix if meant to be Datastar; if intentional custom data attribute, add '${lower_name}' to allowed_data_attrs",
                                 ))
@@ -725,6 +754,26 @@ priv fn scan_html(html: str, cfg: LintConfig, run_rules: bool) -> (Vec<Finding>,
     (move findings, HtmlSymbols { ids: move ids, bound_signals: move bound_signals })
 }
 
+/// Flag built-in core Datastar attributes redundantly listed in `cfg.allowed_data_attrs`.
+priv fn append_allowed_attr_checks(mut out: Vec<Finding>, cfg: LintConfig) {
+    for entry in cfg.allowed_data_attrs {
+        let e = datastar.ascii_lower(entry.trim())
+        if !e.starts_with("data-") || e.ends_with("*") { continue }
+        let (base, _, _) = split_datastar_attr(e[5..e.len()].clone())
+        if is_core_attr(base) {
+            out.push(Finding.new_targeted(
+                "ALLOW_REDUNDANT_CORE",
+                .Warning,
+                0,
+                0,
+                e,
+                "allowed_data_attrs lists built-in core Datastar attribute '$e'",
+                "Remove '$e' from allowed_data_attrs; core Datastar attributes are always allowed",
+            ))
+        }
+    }
+}
+
 /// Extract all element IDs and `data-bind` signal names from an HTML string.
 pub fn collect_html_symbols(html: str) -> HtmlSymbols {
     let (_, syms) = scan_html(html, LintConfig {}, false)
@@ -734,5 +783,6 @@ pub fn collect_html_symbols(html: str) -> HtmlSymbols {
 /// Lint an HTML document or fragment for Datastar v1 mistakes, typos, DOM traps, and form issues.
 pub fn lint_html(html: str, cfg: LintConfig) -> Vec<Finding> {
     let (findings, _) = scan_html(html, cfg, true)
+    append_allowed_attr_checks(mut findings, cfg)
     apply_suppressions(findings, cfg)
 }

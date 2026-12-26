@@ -179,16 +179,6 @@ priv fn extract_selector_ids(sel: str) -> Vec<str> {
     move out
 }
 
-/// Extract the `id="..."` attribute value from the first opening tag of an HTML snippet.
-priv fn extract_root_id(html: str) -> Option<str> {
-    let syms = collect_html_symbols(html)
-    if !syms.ids.is_empty() {
-        .Some(syms.ids[0].clone())
-    } else {
-        .None
-    }
-}
-
 // bandage-ignore-next-line high-complexity -- SSE rule dispatcher groups related checks in one pass
 priv fn lint_sse_internal(blocks: Vec<SseEventBlock>, page_syms: Option<HtmlSymbols>) -> Vec<Finding> {
     let findings: Vec<Finding> = []
@@ -208,7 +198,7 @@ priv fn lint_sse_internal(blocks: Vec<SseEventBlock>, page_syms: Option<HtmlSymb
                     "Set PatchElementsOptions.selector to a non-empty CSS selector (e.g. '#target')",
                 ))
             } else if !needs_sel && !has_sel {
-                if extract_root_id(els_html) is .None {
+                if datastar.root_tag_id(els_html) is .None {
                     findings.push(Finding.new(
                         "PATCH_ELEMENTS_NO_ID",
                         .Error,
@@ -238,25 +228,27 @@ priv fn lint_sse_internal(blocks: Vec<SseEventBlock>, page_syms: Option<HtmlSymb
                     let sel_ids = extract_selector_ids(blk.selector)
                     for sid in sel_ids {
                         if !contains_str_ex(syms.ids, sid) {
-                            findings.push(Finding.new(
+                            findings.push(Finding.new_targeted(
                                 "CROSSREF_ORPHAN_SELECTOR",
                                 .Warning,
                                 blk.start_line,
                                 1,
+                                sid,
                                 "SSE selector '#$sid' does not match any id in page HTML",
                                 "Ensure element id=\"$sid\" exists on the page or update the selector",
                             ))
                         }
                     }
                 } else if blk.mode == "outer" || blk.mode == "replace" {
-                    let root_id_opt = extract_root_id(els_html)
+                    let root_id_opt = datastar.root_tag_id(els_html)
                     if root_id_opt is .Some(rid) {
                         if !contains_str_ex(syms.ids, rid) {
-                            findings.push(Finding.new(
+                            findings.push(Finding.new_targeted(
                                 "CROSSREF_ORPHAN_SELECTOR",
                                 .Warning,
                                 blk.start_line,
                                 1,
+                                rid,
                                 "SSE ${blk.mode} patch targets '#$rid', which does not exist in page HTML",
                                 "Ensure element id=\"$rid\" exists in the rendered page DOM",
                             ))
@@ -284,17 +276,20 @@ priv fn lint_sse_internal(blocks: Vec<SseEventBlock>, page_syms: Option<HtmlSymb
                 ))
             } else if !blk.only_if_missing {
                 if page_syms is .Some(syms) {
-                    let keys = top_level_json_keys(trimmed)
-                    for k in keys {
-                        if contains_str_ex(syms.bound_signals, k) {
-                            findings.push(Finding.new(
-                                "CLIENT_BOUND_SIGNAL_WRITTEN",
-                                .Error,
-                                blk.start_line,
-                                1,
-                                "server writes signal '$k' which is two-way bound via data-bind on the page",
-                                "Stop writing '$k' from server merges, use onlyIfMissing: true for initial seeding, or add an explicit documented LintAllow",
-                            ))
+                    if !syms.bound_signals.is_empty() {
+                        let keys = top_level_json_keys(trimmed)
+                        for k in keys {
+                            if contains_str_ex(syms.bound_signals, k) {
+                                findings.push(Finding.new_targeted(
+                                    "CLIENT_BOUND_SIGNAL_WRITTEN",
+                                    .Error,
+                                    blk.start_line,
+                                    1,
+                                    k,
+                                    "server writes signal '$k' which is two-way bound via data-bind on the page",
+                                    "Stop writing '$k' from server merges, use onlyIfMissing: true for initial seeding, or add LintAllow { code: \"CLIENT_BOUND_SIGNAL_WRITTEN\", target: \"$k\", reason: \"...\" }",
+                                ))
+                            }
                         }
                     }
                 }
@@ -314,15 +309,11 @@ pub fn lint_sse(sse_body: str, cfg: LintConfig) -> Vec<Finding> {
 /// Full runtime cross-reference lint: validates page HTML, SSE response, orphan `#id` selectors,
 /// and server writes colliding with client `data-bind` signals. Ideal inside `blood test`.
 pub fn lint_exchange(page_html: str, sse_body: str, cfg: LintConfig) -> Vec<Finding> {
-    let (html_findings, syms) = scan_html(page_html, cfg, true)
+    let (all, syms) = scan_html(page_html, cfg, true)
+    append_allowed_attr_checks(mut all, cfg)
     let blocks = parse_sse_blocks(sse_body)
-    let sse_findings = lint_sse_internal(blocks, .Some(syms))
-    let all: Vec<Finding> = []
-    for f in html_findings {
-        all.push(Finding.new(f.code, f.severity, f.line, f.col, f.message, f.fix))
-    }
-    for f in sse_findings {
-        all.push(Finding.new(f.code, f.severity, f.line, f.col, f.message, f.fix))
+    for f in lint_sse_internal(blocks, .Some(syms)) {
+        all.push(Finding.new_targeted(f.code, f.severity, f.line, f.col, f.target, f.message, f.fix))
     }
     apply_suppressions(all, cfg)
 }

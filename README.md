@@ -5,7 +5,7 @@ A zero-dependency, pure-Blood (`caps: []`, `deps: []`) **Datastar v1 SDK** confo
 ## Installation
 
 ```sh
-blood pkg add github:calionauta/datastar.blood@v0.3.0 --name datastar
+blood pkg add github:calionauta/datastar.blood@v0.7.0 --name datastar
 blood pkg lock
 ```
 
@@ -14,7 +14,7 @@ Or in `package.blood`:
 ```blood
 Dep {
     name: "datastar"
-    source: .Git { url: "https://github.com/calionauta/datastar.blood.git", tag: "v0.6.0" }
+    source: .Git { url: "https://github.com/calionauta/datastar.blood.git", tag: "v0.7.0" }
     caps: []
 }
 ```
@@ -59,6 +59,7 @@ For strict Content Security Policies without `'unsafe-eval'`, add `datastar.csp_
 - **Same-origin redirect validation**: `is_local_path(path)`, `SseWriter.redirect_local(path)` (falls back to `/`), and `SseWriter.try_redirect_local(path)` (fails with `INVALID_REDIRECT`).
 - **Compression-safe headers**: `CACHE_CONTROL_NO_CACHE_NO_TRANSFORM` and `sse_headers_no_transform()` for safe use behind compression middlewares.
 - **Case-insensitive `Datastar-Request` header check**: `is_datastar_request_header` now accepts `"true"`, `"TRUE"`, etc.
+- **Single-mode SSE writers & fail-fast helpers (v0.7.0)**: `SseWriter.new_text()` (zero `SseEvent` allocation, direct text writes for single-line patches), public `SseWriter.new_events_only()` (skips text rendering for `http.SseHub`), `root_tag_id(html)` (stops at the root opening tag so child IDs cannot false-positive in `try_patch_elements`), single-pass `read_signals<T>`, and `try_csp_nonce_attr(nonce)` (escapes and rejects blank nonces).
 
 ## AI-Friendly Errors & Typed Builders (v0.2.0)
 
@@ -95,9 +96,9 @@ let findings = datastar.lint.lint_exchange(page_html, sse_body, cfg)
 datastar.lint.assert_no_errors(findings)?
 ```
 
-- **HTML rules (`lint_html`)**: `UNKNOWN_ATTR`, `UNKNOWN_ATTR_TYPO` (Levenshtein suggestion), `KEY_NOT_ALLOWED`, `INVALID_MODIFIER`, `PRO_ATTR` (`strict_pro: true`), `FOREIGN_ATTR`, `INLINE_JS_HANDLER`, `ON_INIT_NO_EVENT`, `ON_LOAD_NO_EVENT`, `ON_DOM_CONTENT_LOADED_NO_EVENT`, `ON_RESIZE_NO_EVENT`, `ON_HASHCHANGE_NO_EVENT`, `PATCH_ELEMENTS_NO_ID`, `BIND_NO_NAME`, `BIND_NON_FORM`, `FORM_SUBMIT_MISSING`, `INDICATOR_AFTER_INIT`.
+- **HTML rules (`lint_html`)**: `UNKNOWN_ATTR`, `UNKNOWN_ATTR_TYPO` (Levenshtein suggestion), `KEY_NOT_ALLOWED`, `INVALID_MODIFIER`, `PRO_ATTR` (`strict_pro: true`, includes `data-match-media`), `FOREIGN_ATTR`, `INLINE_JS_HANDLER`, `ON_INIT_NO_EVENT`, `ON_LOAD_NO_EVENT`, `ON_DOM_CONTENT_LOADED_NO_EVENT`, `ON_RESIZE_NO_EVENT`, `ON_HASHCHANGE_NO_EVENT`, `PATCH_ELEMENTS_NO_ID`, `BIND_NO_NAME`, `BIND_NON_FORM`, `FORM_SUBMIT_MISSING`, `INDICATOR_AFTER_INIT`.
 - **SSE & cross-reference rules (`lint_sse`, `lint_exchange`)**: `PATCH_ELEMENTS_NO_TARGET`, `PATCH_SELECTOR_EMPTY`, `PATCH_SIGNALS_NOT_OBJECT`, `EXECUTE_SCRIPT_EMPTY`, `CROSSREF_ORPHAN_SELECTOR`, `CLIENT_BOUND_SIGNAL_WRITTEN` (allows `onlyIfMissing: true`).
-- **Suppression policy**: enforces `SUPPRESS_UNKNOWN_CODE`, `SUPPRESS_NO_REASON`, `SUPPRESS_BLOCKED` (for silent-failure rules), and `SUPPRESS_UNUSED`.
+- **Suppression & config policy**: enforces `SUPPRESS_UNKNOWN_CODE`, `SUPPRESS_NO_REASON`, `SUPPRESS_BLOCKED` (for silent-failure rules), `SUPPRESS_UNUSED`, and `ALLOW_REDUNDANT_CORE` (flags core attrs like `data-nonce` in `allowed_data_attrs`). `LintAllow.target` scopes a suppression to one signal, selector ID, or attribute; `allowed_data_attrs` also supports trailing prefix wildcards (e.g. `"data-tl-*"`). Use `assert_clean(findings)` to fail on warnings as well as errors.
 - **Outputs**: `format_findings(findings)` (human & LLM readable) and `findings_to_json(findings)` (machine readable).
 
 ## Pro-Free Shims, Typed HTML, Typed Signal Frames (v0.4.0 → hardened in v0.5.0)
@@ -171,7 +172,7 @@ Fail-fast contracts: `el(tag)` rejects non-lowercase/invalid tag names, `El.attr
 
 ### Lint help for agents
 
-`datastar.lint.PRO_ATTR` now names the compat helper to use, detects Pro actions inside expressions (`@clipboard(`, `@fit(`, `@intl(`), and every finding's JSON carries a `"help"` field. `datastar.lint.code_help(code)` explains one diagnostic (failure mode, fix, shim) and `datastar.lint.known_codes()` lists all 27 codes.
+`datastar.lint.PRO_ATTR` now names the compat helper to use, detects Pro actions inside expressions (`@clipboard(`, `@fit(`, `@intl(`), and every finding's JSON carries a `"help"` field. `datastar.lint.code_help(code)` explains one diagnostic (failure mode, fix, shim) and `datastar.lint.known_codes()` lists all 28 codes.
 
 ### `bloodstream` (`pkg/stream`) — typed signal frames for Blood-to-Blood UIs
 

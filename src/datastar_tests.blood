@@ -486,3 +486,16 @@ test "derive datastar.Signals gives compile-checked per-field handles" {
     let dup: Option<datastar.html.Sig> = try { s.add(refs.count, "0")? }
     assert dup is .None
 }
+
+test "root-only id check strict csp nonce and text-only SseWriter" {
+    let w = datastar.SseWriter.new_text()
+    let child_only_id: Option<()> = try { w.try_patch_elements("<div><span id=\"inner\">hi</span></div>", datastar.PatchElementsOptions {})? }
+    assert child_only_id is .None
+    w.try_patch_elements("<div id=\"root\"><span>hi</span></div>", datastar.PatchElementsOptions {})?
+    assert w.events().is_empty()
+    assert w.finish().contains("id=\"root\"")
+
+    let blank_nonce: Option<str> = try { datastar.try_csp_nonce_attr("   ")? }
+    assert blank_nonce is .None
+    assert datastar.try_csp_nonce_attr("n\"1")? == "data-nonce=\"n&quot;1\""
+}

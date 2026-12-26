@@ -21,6 +21,7 @@ pub fn read_patch<T: std.Json>(ev: datastar.SseEvent) -> T fails { datastar.Data
     let found = false
     for line in ev.data.split("\n") {
         if line.starts_with("signals ") {
+            if found { b.push_byte('\n') }
             b.push_str(line[8..line.len()].clone())
             found = true
         }
@@ -47,7 +48,7 @@ pub fn encode_sse(ev: datastar.SseEvent) -> str fails { datastar.DatastarError }
     for line in ev.data.split("\n") {
         lines.push(line.clone())
     }
-    let w = datastar.SseWriter.new()
+    let w = datastar.SseWriter.new_text()
     w.send(datastar.EventType.PatchSignals, lines, datastar.SseEventOptions {
         event_id: ev.id.clone(),
         retry_duration_ms: if ev.retry_ms > 0 { ev.retry_ms } else { datastar.DEFAULT_RETRY_DURATION_MS },
