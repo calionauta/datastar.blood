@@ -45,7 +45,7 @@ pub fn publish_signals(
     signals_json: str,
     opts: datastar.PatchSignalsOptions,
 ) -> u64 needs { http.SseHub } fails { datastar.DatastarError } {
-    let w: datastar.SseWriter = datastar.SseWriter.new()
+    let w: datastar.SseWriter = datastar.SseWriter.new_events_only()
     w.try_patch_signals(signals_json, opts)?
     let ev: datastar.SseEvent = w.into_events()[0].clone()
     publish(topic, ev)?

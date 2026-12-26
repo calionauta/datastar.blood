@@ -3,10 +3,10 @@ Lock {
     LockedDep {
       name: "datastar"
       url: "https://github.com/calionauta/datastar.blood"
-      version: "0.6.0"
-      ref: "refs/tags/v0.6.0"
-      commit: "db98343068e93bf42933704f35036f1b158e40e5"
-      hash: "blake3:384db13894f358b8179f44a41e5b90da8c325d3eeb4d933c709f498855e9f726"
+      version: "0.7.0"
+      ref: "refs/tags/v0.7.0"
+      commit: "643320d69466ec868e3a2dabd7bd797e449c7d9a"
+      hash: "blake3:2db53a446ec2c94c4f78cdba6b1a243e5a8e4b4e0933f449c30648cda0e7a476"
     }
     LockedDep {
       name: "http"
