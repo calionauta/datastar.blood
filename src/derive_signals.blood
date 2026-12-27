@@ -58,7 +58,7 @@ priv fn ds_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Ref
         },
     )
     let self_param = std.meta.ParamSig {
-        name: "self".clone(),
+        name: "self",
         ty: target_ty,
         convention: .Read,
         attrs: std.Vec.new<std.meta.AttrArg>(),

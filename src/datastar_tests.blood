@@ -429,7 +429,7 @@ test "compat and html output stays lint-clean under strict_pro" {
     let name = s.sig("name", "\"\"")?
     let page = s.sig("page", "\"/\"")?
     let cn = datastar.SignalName.parse("count")?
-    let nm = datastar.SignalName.parse("name")?
+    let _nm = datastar.SignalName.parse("name")?
 
     let d = datastar.html.el("div")?
     d.attr(s.attr())?

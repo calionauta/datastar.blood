@@ -95,7 +95,7 @@ pub fn is_valid_json(s: str) -> bool {
         c.skip_value()?
         c.at_end() || trailing_ws_only(raw.view_of(), c.offset())
     } catch {
-        _ => false
+        std.json.Bad { .. } => false
     }
 }
 
@@ -112,7 +112,7 @@ pub fn is_json_object(s: str) -> bool {
         c.skip_value()?
         c.at_end() || trailing_ws_only(raw.view_of(), c.offset())
     } catch {
-        _ => false
+        std.json.Bad { .. } => false
     }
 }
 
