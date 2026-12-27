@@ -321,6 +321,83 @@ priv fn split_datastar_attr(after_data: str) -> (str, str, Vec<str>) {
     (base, key, move mods)
 }
 
+priv struct HtmlTargetRef {
+    target_id: str,
+    attr_name: str,
+    line: i64,
+    col: i64,
+}
+
+priv fn check_security_attr(
+    tag: str,
+    lower_name: str,
+    a: ParsedAttr,
+    mut findings: Vec<Finding>,
+) {
+    if lower_name == "srcdoc" {
+        findings.push(Finding.new_targeted(
+            "UNSAFE_SRCDOC",
+            .Error,
+            a.line,
+            a.col,
+            lower_name,
+            "dangerous 'srcdoc' attribute on <$tag>",
+            "Remove 'srcdoc' and render content from a dedicated escaped route",
+        ))
+        return
+    }
+    if !datastar.html.is_url_attr(lower_name) {
+        return
+    }
+    let val = a.value.trim()
+    let .Some(sc) = datastar.html.extract_url_scheme(val) else { return }
+    if sc == "javascript" || sc == "vbscript" {
+        findings.push(Finding.new_targeted(
+            "UNSAFE_URL_ATTR",
+            .Error,
+            a.line,
+            a.col,
+            lower_name,
+            "unsafe '$sc:' URL scheme in '$lower_name' on <$tag>",
+            "Validate URLs with datastar.html.SafeUrl.parse or SafeUrl.local",
+        ))
+    } else if sc == "data" {
+        let is_img_ok = ((tag == "img" && lower_name == "src") || (tag == "link" && lower_name == "href"))
+            && datastar.html.is_safe_data_image_url(val)
+        if !is_img_ok {
+            findings.push(Finding.new_targeted(
+                "UNSAFE_URL_ATTR",
+                .Error,
+                a.line,
+                a.col,
+                lower_name,
+                "unsafe 'data:' URL in '$lower_name' on <$tag>",
+                "Remove 'data:' or restrict it to data:image/* on <img>/<link>",
+            ))
+        }
+    }
+}
+
+priv fn append_orphan_html_targets(
+    refs: Vec<HtmlTargetRef>,
+    ids: Vec<str>,
+    mut findings: Vec<Finding>,
+) {
+    for r in refs {
+        if !contains_str(ids, r.target_id) {
+            findings.push(Finding.new_targeted(
+                "ORPHAN_HTML_TARGET",
+                .Warning,
+                r.line,
+                r.col,
+                r.target_id,
+                "'${r.attr_name}' targets missing id '${r.target_id}'",
+                "Render an element with id=\"${r.target_id}\" in this document or fix '${r.attr_name}'",
+            ))
+        }
+    }
+}
+
 // bandage-ignore-next-line high-complexity -- single-pass HTML scanner keeps byte offset and line/column state together
 priv fn scan_html(html: str, cfg: LintConfig, run_rules: bool) -> (Vec<Finding>, HtmlSymbols) {
     let raw = std.bytes.of_str(html)
@@ -333,6 +410,8 @@ priv fn scan_html(html: str, cfg: LintConfig, run_rules: bool) -> (Vec<Finding>,
     let findings: Vec<Finding> = []
     let ids: Vec<str> = []
     let bound_signals: Vec<str> = []
+    let target_refs: Vec<HtmlTargetRef> = []
+    let has_html_root = false
 
     let in_form = false
     let form_has_bind = false
@@ -393,6 +472,12 @@ priv fn scan_html(html: str, cfg: LintConfig, run_rules: bool) -> (Vec<Finding>,
 
         // Declaration <!DOCTYPE ...> or <?...?>
         if i + 1 < n && (bytes[i + 1] == '!' || bytes[i + 1] == '?') {
+            if i + 8 < n && bytes[i + 1] == '!' {
+                let decl = datastar.ascii_lower(slice_str(bytes, i + 2, i + 9))
+                if decl == "doctype" {
+                    has_html_root = true
+                }
+            }
             skip_to_gt(bytes, mut i, n, mut line, mut col)
             continue
         }
@@ -410,6 +495,9 @@ priv fn scan_html(html: str, cfg: LintConfig, run_rules: bool) -> (Vec<Finding>,
         let tag = datastar.ascii_lower(slice_str(bytes, ts, i))
         if tag.is_empty() {
             continue
+        }
+        if tag == "html" {
+            has_html_root = true
         }
 
         let attrs: Vec<ParsedAttr> = []
@@ -492,6 +580,14 @@ priv fn scan_html(html: str, cfg: LintConfig, run_rules: bool) -> (Vec<Finding>,
             if lower_name == "id" && !a.value.trim().is_empty() {
                 has_id = true
                 push_unique(mut ids, a.value.trim().clone())
+            }
+            if run_rules && (lower_name == "popovertarget" || lower_name == "commandfor") && !a.value.trim().is_empty() {
+                target_refs.push(HtmlTargetRef {
+                    target_id: a.value.trim().clone(),
+                    attr_name: lower_name.clone(),
+                    line: a.line,
+                    col: a.col,
+                })
             }
             if lower_name.starts_with("data-") {
                 let after = a.name[5..a.name.len()].clone()
@@ -670,6 +766,7 @@ priv fn scan_html(html: str, cfg: LintConfig, run_rules: bool) -> (Vec<Finding>,
                     }
                 }
             } else if run_rules {
+                check_security_attr(tag, lower_name, a, mut findings)
                 if is_inline_js_handler(lower_name) {
                     let ev_sub = lower_name[2..lower_name.len()].clone()
                     findings.push(Finding.new(
@@ -749,6 +846,10 @@ priv fn scan_html(html: str, cfg: LintConfig, run_rules: bool) -> (Vec<Finding>,
                 i += 1
             }
         }
+    }
+
+    if run_rules && has_html_root {
+        append_orphan_html_targets(target_refs, ids, mut findings)
     }
 
     (move findings, HtmlSymbols { ids: move ids, bound_signals: move bound_signals })

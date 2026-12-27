@@ -95,7 +95,9 @@ pub fn is_unsuppressible(code: str, cfg: LintConfig) -> bool {
         | "ON_HASHCHANGE_NO_EVENT"
         | "PATCH_ELEMENTS_NO_TARGET"
         | "PATCH_SELECTOR_EMPTY"
-        | "PATCH_ELEMENTS_NO_ID" => return true
+        | "PATCH_ELEMENTS_NO_ID"
+        | "UNSAFE_URL_ATTR"
+        | "UNSAFE_SRCDOC" => return true
         _ => ()
     }
     for f in cfg.forbidden_suppressions {

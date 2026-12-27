@@ -31,6 +31,9 @@ pub fn known_codes() -> Vec<str> {
         "SUPPRESS_UNKNOWN_CODE",
         "SUPPRESS_UNUSED",
         "ALLOW_REDUNDANT_CORE",
+        "UNSAFE_URL_ATTR",
+        "UNSAFE_SRCDOC",
+        "ORPHAN_HTML_TARGET",
     ]
 }
 
@@ -93,6 +96,12 @@ pub fn code_help(code: str) -> str {
             "SUPPRESS_UNUSED: a LintAllow matched no finding on this input. Delete the stale entry so suppressions stay honest."
         "ALLOW_REDUNDANT_CORE" =>
             "ALLOW_REDUNDANT_CORE: LintConfig.allowed_data_attrs lists a built-in core Datastar attribute (such as data-nonce). Remove it so config stays minimal and accurate."
+        "UNSAFE_URL_ATTR" =>
+            "UNSAFE_URL_ATTR: a URL attribute (href, src, action, formaction, poster, cite, xlink:href) uses a dangerous scheme (javascript:, vbscript:, or non-image data:). Use a SafeUrl (datastar.html.SafeUrl.parse/local) or limit data: strictly to image/* on <img>/<link>."
+        "UNSAFE_SRCDOC" =>
+            "UNSAFE_SRCDOC: srcdoc embeds raw HTML inside a frame and bypasses normal escaping. Remove srcdoc and serve escaped or isolated content from a dedicated route."
+        "ORPHAN_HTML_TARGET" =>
+            "ORPHAN_HTML_TARGET: a popovertarget or commandfor attribute in a full HTML document points to an id that does not exist in the document. Render the target element with a matching id or fix the target attribute."
         _ => "unknown diagnostic code '${code}'. Call datastar.lint.known_codes() for the exact list."
     }
 }

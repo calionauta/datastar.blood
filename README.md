@@ -172,7 +172,28 @@ Fail-fast contracts: `el(tag)` rejects non-lowercase/invalid tag names, `El.attr
 
 ### Lint help for agents
 
-`datastar.lint.PRO_ATTR` now names the compat helper to use, detects Pro actions inside expressions (`@clipboard(`, `@fit(`, `@intl(`), and every finding's JSON carries a `"help"` field. `datastar.lint.code_help(code)` explains one diagnostic (failure mode, fix, shim) and `datastar.lint.known_codes()` lists all 28 codes.
+`datastar.lint.PRO_ATTR` now names the compat helper to use, detects Pro actions inside expressions (`@clipboard(`, `@fit(`, `@intl(`), and every finding's JSON carries a `"help"` field. `datastar.lint.code_help(code)` explains one diagnostic (failure mode, fix, shim) and `datastar.lint.known_codes()` lists all 31 codes.
+
+## Safe HTML/URL/Secret, Tier 0 Native HTML & BLAKE3 Assets (v0.8.0)
+
+Zero new dependencies or capabilities (`deps: []`, `caps: []` preserved).
+
+### `datastar.html` safety & Tier 0 helpers (`src/safe.blood`, `src/native.blood`)
+
+- **Escaping & sealed wrappers:** `esc_html(s)` (clean fast-path, escapes `& < > " '` as `&#39;`), `escape_script_json(json)` (escapes `<`, `>`, `&`, `U+2028`, `U+2029`), `SafeHtml` (`escaped`, `raw_trusted`, `empty`, `join`, `as_str`, `into_str`), `SafeUrl` (`parse`, `local`, `or_fallback`, `as_str` — rejects `javascript:`, `vbscript:`, `data:`, protocol-relative `//`, `/\`, and control bytes), `is_safe_url`, `is_safe_data_image_url`, `is_safe_attr_name`, `is_url_attr`, and `Secret<T>` (no `Show` or `std.Json`).
+- **Safe `El` methods:** `El.kv`, `El.bool_attr`, `El.id`, `El.class`, `El.href`, `El.src`, `El.action`, `El.safe`, `El.to_safe_html` (existing `El.attr`/`El.raw` preserved).
+- **Tier 0 native HTML attributes:** `popover_attr(.Auto|.Manual|.Hint)`, `popover_target_attrs(id, .Toggle|.Show|.Hide)`, `command_attrs(id, .ShowModal|.Close|.TogglePopover|.ShowPopover|.HidePopover)`, `dialog_closedby_attr(.Any|.CloseRequest|.None)`, and `details_group_attr(group)`.
+
+### `datastar.assets` (`src/assets.blood`)
+
+- Pure BLAKE3 fingerprinting using `std.hash.blake3`: `blake3_short`, `blake3_short_str`, `etag_for`, `etag_for_str`, `matches_etag` (`*`, comma lists, `W/`), `fingerprint_path`, `parse_fingerprinted_path`, `immutable_headers`, `datastar_js_hash`, `datastar_js_etag`.
+- `AssetManifest`: `new`, `register_bytes`, `register_str`, `url`, `resolve` (valid hash → `is_immutable: true`; tampered hash → `.None` for `404`; canonical path → `is_immutable: false`), `rewrite_html_refs`.
+
+### New `datastar.lint` rules
+
+- `UNSAFE_URL_ATTR` (unsuppressible error): blocks `javascript:`, `vbscript:`, and non-image `data:` URLs while allowing `data:image/*` on `<img>` and `<link>`.
+- `UNSAFE_SRCDOC` (unsuppressible error): blocks `srcdoc`.
+- `ORPHAN_HTML_TARGET` (warning, full documents only): flags `popovertarget` / `commandfor` targeting a missing `id`.
 
 ### `bloodstream` (`pkg/stream`) — typed signal frames for Blood-to-Blood UIs
 

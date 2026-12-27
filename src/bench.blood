@@ -76,3 +76,32 @@ pub fn bench_lint_html(mut b: std.perf.Bencher) -> u64 {
     }
     acc
 }
+
+pub fn bench_esc_html(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    while b.step() {
+        let s = datastar.html.esc_html("Normal narrative label without markup")
+        acc = acc.wrapping_add(std.text.len(s))
+    }
+    acc
+}
+
+pub fn bench_is_safe_url(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    while b.step() {
+        if datastar.html.is_safe_url("https://desdobra.calionauta.com/vault?tab=people") {
+            acc = acc.wrapping_add(1)
+        }
+    }
+    acc
+}
+
+pub fn bench_blake3_short_str(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    while b.step() {
+        let h = datastar.assets.blake3_short_str(SAMPLE_HTML)
+        acc = acc.wrapping_add(std.text.len(h))
+    }
+    acc
+}
+

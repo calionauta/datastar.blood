@@ -22,6 +22,7 @@ pub enum ErrorKind {
     EmptyArgument,
     DuplicateSignal,
     WrongEvent,
+    UnsafeUrl,
 }
 
 /// AI-friendly error carrying a stable `code`, explanation `message`, and actionable `fix`.
@@ -223,5 +224,14 @@ pub fn DatastarError.wrong_event(msg: str) -> DatastarError {
         code: "WRONG_EVENT",
         message: msg.clone(),
         fix: "Dispatch on ev.event: read_patch and encode_sse accept only datastar-patch-signals",
+    }
+}
+
+pub fn DatastarError.unsafe_url(msg: str) -> DatastarError {
+    DatastarError {
+        kind: .UnsafeUrl,
+        code: "UNSAFE_URL",
+        message: msg.clone(),
+        fix: "Use a single-slash relative path or an https:, http:, mailto:, or tel: URL (never javascript:, vbscript:, data:, //, or control bytes)",
     }
 }

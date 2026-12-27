@@ -165,6 +165,50 @@ pub fn El.attr(mut e: El, attr: str) fails { datastar.DatastarError } {
     e.attrs.push(attr.clone())
 }
 
+/// Add a validated `name="value"` attribute, refusing `on*`, `srcdoc`, and unsafe URL schemes.
+pub fn El.kv(mut e: El, name: str, val: str) fails { datastar.DatastarError } {
+    if !is_safe_attr_name(name) {
+        fail datastar.DatastarError.invalid_attribute("unsafe or invalid HTML attribute name '$name'")
+    }
+    if is_url_attr(name) && !is_safe_url(val) {
+        fail datastar.DatastarError.unsafe_url("unsafe URL in '$name' attribute: '$val'")
+    }
+    e.attrs.push("$name=\"${datastar.esc_attr_val(val)}\"")
+}
+
+/// Add a validated boolean HTML attribute (e.g. `open`, `disabled`, `hidden`).
+pub fn El.bool_attr(mut e: El, name: str) fails { datastar.DatastarError } {
+    if !is_safe_attr_name(name) {
+        fail datastar.DatastarError.invalid_attribute("unsafe or invalid HTML boolean attribute name '$name'")
+    }
+    e.attrs.push(name.clone())
+}
+
+/// Set the element `id` from a validated `ElementId`.
+pub fn El.id(mut e: El, id: datastar.ElementId) {
+    e.attrs.push("id=\"${datastar.esc_attr_val(id.as_str())}\"")
+}
+
+/// Set the element `class` attribute (escaped).
+pub fn El.class(mut e: El, cls: str) {
+    e.attrs.push("class=\"${datastar.esc_attr_val(cls)}\"")
+}
+
+/// Set a validated `href` attribute from a `SafeUrl`.
+pub fn El.href(mut e: El, url: SafeUrl) {
+    e.attrs.push("href=\"${datastar.esc_attr_val(url.as_str())}\"")
+}
+
+/// Set a validated `src` attribute from a `SafeUrl`.
+pub fn El.src(mut e: El, url: SafeUrl) {
+    e.attrs.push("src=\"${datastar.esc_attr_val(url.as_str())}\"")
+}
+
+/// Set a validated `action` attribute from a `SafeUrl`.
+pub fn El.action(mut e: El, url: SafeUrl) {
+    e.attrs.push("action=\"${datastar.esc_attr_val(url.as_str())}\"")
+}
+
 /// Escape and append a text child.
 pub fn El.text(mut e: El, t: str) {
     let b = std.text.Builder.new()
@@ -172,7 +216,12 @@ pub fn El.text(mut e: El, t: str) {
     e.kids.push(b.finish())
 }
 
-/// Append trusted child markup verbatim.
+/// Append validated/trusted `SafeHtml` markup as a child.
+pub fn El.safe(mut e: El, html: SafeHtml) {
+    e.kids.push(html.as_str())
+}
+
+/// Append trusted child markup verbatim. Prefer `El.safe` for new code.
 pub fn El.raw(mut e: El, html: str) {
     e.kids.push(html.clone())
 }
@@ -180,6 +229,11 @@ pub fn El.raw(mut e: El, html: str) {
 /// Append a nested element rendered to HTML.
 pub fn El.child(mut e: El, c: El) {
     e.kids.push(c.render())
+}
+
+/// Render the element wrapped as `SafeHtml`.
+pub fn El.to_safe_html(e: El) -> SafeHtml {
+    SafeHtml.raw_trusted(e.render())
 }
 
 /// Render the element to HTML.

@@ -499,3 +499,120 @@ test "root-only id check strict csp nonce and text-only SseWriter" {
     assert blank_nonce is .None
     assert datastar.try_csp_nonce_attr("n\"1")? == "data-nonce=\"n&quot;1\""
 }
+
+test "safe html esc_html script json SafeUrl Secret and El builders" {
+    // Clean fast-path + escaping including single quote and UTF-8 preservation
+    assert datastar.html.esc_html("plain text") == "plain text"
+    assert datastar.html.esc_html("<a href=\"x\">'é' & ok</a>") == "&lt;a href=&quot;x&quot;&gt;&#39;é&#39; &amp; ok&lt;/a&gt;"
+    let sjson = datastar.html.escape_script_json("{\"a\":\"</script>&\u{2028}\u{2029}\"}")
+    assert sjson.contains("\\u003C/script\\u003E\\u0026\\u2028\\u2029")
+    assert !sjson.contains("</script>")
+
+    // SafeUrl accepts safe destinations and blocks dangerous schemes/spoofing
+    assert datastar.html.is_safe_url("")
+    assert datastar.html.is_safe_url("/vault?tab=people")
+    assert datastar.html.is_safe_url("./local.html")
+    assert datastar.html.is_safe_url("../up")
+    assert datastar.html.is_safe_url("#section")
+    assert datastar.html.is_safe_url("https://desdobra.calionauta.com/")
+    assert datastar.html.is_safe_url("mailto:hi@example.com")
+    assert datastar.html.is_safe_url("tel:+5511999990000")
+    assert !datastar.html.is_safe_url("javascript:alert(1)")
+    assert !datastar.html.is_safe_url("JaVa\tScRiPt:alert(1)")
+    assert !datastar.html.is_safe_url("vbscript:msgbox(1)")
+    assert !datastar.html.is_safe_url("data:text/html,<script>alert(1)</script>")
+    assert !datastar.html.is_safe_url("//evil.com/phish")
+    assert !datastar.html.is_safe_url("/\\evil.com/phish")
+    assert !datastar.html.is_safe_url("/bad\nurl")
+
+    let bad_url: Option<datastar.html.SafeUrl> = try { datastar.html.SafeUrl.parse("javascript:void(0)")? }
+    assert bad_url is .None
+    let bad_local: Option<datastar.html.SafeUrl> = try { datastar.html.SafeUrl.local("https://external.example")? }
+    assert bad_local is .None
+    assert datastar.html.SafeUrl.or_fallback("javascript:x", "/safe").as_str() == "/safe"
+    assert datastar.html.SafeUrl.or_fallback("javascript:x", "data:text/html,x").as_str() == "#"
+
+    // SafeHtml and Secret<T>
+    let joined = datastar.html.SafeHtml.join([
+        datastar.html.SafeHtml.raw_trusted("<b>"),
+        datastar.html.SafeHtml.escaped("<x>"),
+        datastar.html.SafeHtml.raw_trusted("</b>"),
+    ])
+    assert joined.as_str() == "<b>&lt;x&gt;</b>"
+    let sec = datastar.html.Secret.new("sk-test-secret")
+    assert sec.expose() == "sk-test-secret"
+    assert sec.into_inner() == "sk-test-secret"
+
+    // El safe builders reject on*, srcdoc, and unsafe URLs
+    let link = datastar.html.el("a")?
+    link.id(datastar.ElementId.parse("go")?)
+    link.class("btn btn-sm")
+    link.href(datastar.html.SafeUrl.parse("/settings")?)
+    let bad_ev: Option<()> = try { link.kv("onclick", "alert(1)")? }
+    assert bad_ev is .None
+    let bad_sd: Option<()> = try { link.kv("srcdoc", "<p>x</p>")? }
+    assert bad_sd is .None
+    let bad_href: Option<()> = try { link.kv("href", "javascript:alert(1)")? }
+    assert bad_href is .None
+    link.safe(datastar.html.SafeHtml.escaped("Go & back"))
+    let rendered = link.render()
+    assert rendered == "<a id=\"go\" class=\"btn btn-sm\" href=\"/settings\">Go &amp; back</a>"
+}
+
+test "tier 0 native html helpers produce valid attributes" {
+    let mid = datastar.ElementId.parse("sessionsModal")?
+    assert datastar.html.popover_attr(.Auto) == "popover=\"auto\""
+    assert datastar.html.popover_target_attrs(mid.clone(), .Toggle) == "popovertarget=\"sessionsModal\" popovertargetaction=\"toggle\""
+    assert datastar.html.command_attrs(mid.clone(), .ShowModal) == "commandfor=\"sessionsModal\" command=\"show-modal\""
+    assert datastar.html.command_attrs(mid, .Close) == "commandfor=\"sessionsModal\" command=\"close\""
+    assert datastar.html.dialog_closedby_attr(.Any) == "closedby=\"any\""
+    assert datastar.html.details_group_attr("backstage-advanced")? == "name=\"backstage-advanced\""
+    let bad_grp: Option<str> = try { datastar.html.details_group_attr("bad group!")? }
+    assert bad_grp is .None
+
+    let btn = datastar.html.el("button")?
+    btn.attr(datastar.html.command_attrs(datastar.ElementId.parse("m")?, .ShowModal))?
+    assert btn.render() == "<button commandfor=\"m\" command=\"show-modal\"></button>"
+}
+
+test "blake3 asset manifest fingerprinting resolution etag and html rewrite" {
+    let m = datastar.assets.AssetManifest.new()
+    let fp_css = m.register_str("/assets/styles.css", "body{color:#fff}")
+    let fp_font = m.register_str("/assets/fonts/fraunces-latin.woff2", "font-bytes")
+    assert fp_css.starts_with("/assets/styles.") && fp_css.ends_with(".css")
+    assert fp_font.starts_with("/assets/fonts/fraunces-latin.") && fp_font.ends_with(".woff2")
+    assert m.url("/assets/styles.css") == fp_css
+    assert m.url("/assets/missing.css") == "/assets/missing.css"
+
+    // Versioned names that are not 12-char lower hex must not be misread as hashes
+    assert datastar.assets.parse_fingerprinted_path("/assets/lib.v1.0.5.js") is .None
+    assert datastar.assets.parse_fingerprinted_path("/assets/styles.0123456789AB.css") is .None
+    assert datastar.assets.parse_fingerprinted_path("/assets/../styles.0123456789ab.css") is .None
+
+    // Valid fingerprinted URL resolves immutable; tampered hash returns None (404); canonical is non-immutable
+    let .Some(res_fp) = m.resolve(fp_css.clone()) else { assert false; return }
+    assert res_fp.is_immutable
+    assert res_fp.logical_path == "/assets/styles.css"
+    assert m.resolve("/assets/styles.000000000000.css") is .None
+    let .Some(res_canon) = m.resolve("/assets/styles.css") else { assert false; return }
+    assert !res_canon.is_immutable
+    assert res_canon.etag == res_fp.etag
+
+    // ETag matching: exact, quoted/unquoted, weak W/, comma list, and wildcard
+    assert datastar.assets.matches_etag(.Some(res_fp.etag.clone()), res_fp.etag)
+    assert datastar.assets.matches_etag(.Some("W/${res_fp.etag}"), res_fp.etag)
+    assert datastar.assets.matches_etag(.Some("\"other\", ${res_fp.etag}"), res_fp.etag)
+    assert datastar.assets.matches_etag(.Some("*"), res_fp.etag)
+    assert !datastar.assets.matches_etag(.Some("\"different\""), res_fp.etag)
+    assert !datastar.assets.matches_etag(.None, res_fp.etag)
+
+    // HTML rewrite replaces exact href/src matches only
+    let html = "<link rel=\"stylesheet\" href=\"/assets/styles.css\"><a href=\"/assets/styles.css.bak\">x</a><script src=\"/assets/styles.css\"></script>"
+    let rw = m.rewrite_html_refs(html)
+    assert rw.contains("href=\"$fp_css\"")
+    assert rw.contains("src=\"$fp_css\"")
+    assert rw.contains("href=\"/assets/styles.css.bak\"")
+    assert datastar.assets.datastar_js_hash().len() == 12
+    assert datastar.assets.datastar_js_etag().starts_with("\"")
+}
+

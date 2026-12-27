@@ -191,7 +191,7 @@ test "lint PRO_ATTR points agents to the free compat shim and code_help explains
     assert help.contains("data-match-media -> datastar.compat.match_media_signal")
     assert datastar.lint.code_help("nope").contains("known_codes")
     let codes = datastar.lint.known_codes()
-    assert codes.len() == 28
+    assert codes.len() == 31
     for c in codes {
         assert datastar.lint.is_known_code(c)
         assert datastar.lint.code_help(c).contains(c)
@@ -236,3 +236,48 @@ test "lint supports scoped LintAllow.target wildcard prefixes match-media ALLOW_
     let strict_res: Option<()> = try { datastar.lint.assert_clean(warn_only)? }
     assert strict_res is .None
 }
+
+test "security lint rules block unsafe urls and srcdoc while allowing image data favicons" {
+    let cfg = datastar.lint.LintConfig {}
+    let bad_html = "<a href=\"JaVa\tScRiPt:alert(1)\">x</a><a href=\"data:text/html,hi\">y</a><iframe srcdoc=\"<b>z</b>\"></iframe>"
+    let fs = datastar.lint.lint_html(bad_html, cfg.clone())
+    assert has_code(fs, "UNSAFE_URL_ATTR")
+    assert has_code(fs, "UNSAFE_SRCDOC")
+    let url_hits: i64 = 0
+    for f in fs {
+        if f.code == "UNSAFE_URL_ATTR" { url_hits += 1 }
+    }
+    assert url_hits == 2
+
+    // Attempting to suppress UNSAFE_URL_ATTR or UNSAFE_SRCDOC is blocked
+    let sup_cfg = datastar.lint.LintConfig {
+        allows: [
+            datastar.lint.LintAllow { code: "UNSAFE_URL_ATTR", reason: "try bypass" },
+            datastar.lint.LintAllow { code: "UNSAFE_SRCDOC", reason: "try bypass" },
+        ],
+    }
+    let sup_fs = datastar.lint.lint_html(bad_html, sup_cfg)
+    assert has_code(sup_fs, "SUPPRESS_BLOCKED")
+
+    // Data image favicons and inline <img> data URIs stay clean
+    let ok_html = "<!doctype html><html><head><link rel=\"icon\" type=\"image/svg+xml\" href=\"data:image/svg+xml,%3Csvg/%3E\"></head><body><img src=\"data:image/png;base64,AA==\" alt=\"ok\"><a href=\"https://example.com\">ext</a></body></html>"
+    datastar.lint.assert_clean(datastar.lint.lint_html(ok_html, cfg))?
+}
+
+test "ORPHAN_HTML_TARGET fires on full documents and skips partial fragments" {
+    let cfg = datastar.lint.LintConfig {}
+    let partial = "<button type=\"button\" commandfor=\"modalInShell\" command=\"show-modal\">Open</button>"
+    datastar.lint.assert_clean(datastar.lint.lint_html(partial, cfg.clone()))?
+
+    let bad_doc = "<!doctype html><html><body><button type=\"button\" commandfor=\"missingDlg\" command=\"show-modal\">Open</button><button type=\"button\" popovertarget=\"missingPop\">Menu</button></body></html>"
+    let fs = datastar.lint.lint_html(bad_doc, cfg.clone())
+    let orphan_hits: i64 = 0
+    for f in fs {
+        if f.code == "ORPHAN_HTML_TARGET" { orphan_hits += 1 }
+    }
+    assert orphan_hits == 2
+
+    let good_doc = "<!doctype html><html><body><button type=\"button\" commandfor=\"dlg1\" command=\"show-modal\">Open</button><dialog id=\"dlg1\"></dialog><button type=\"button\" popovertarget=\"pop1\">Menu</button><div id=\"pop1\" popover=\"auto\"></div></body></html>"
+    datastar.lint.assert_clean(datastar.lint.lint_html(good_doc, cfg))?
+}
+
