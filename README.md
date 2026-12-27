@@ -5,7 +5,7 @@ A zero-dependency, pure-Blood (`caps: []`, `deps: []`) **Datastar v1 SDK** confo
 ## Installation
 
 ```sh
-blood pkg add github:calionauta/datastar.blood@v0.7.0 --name datastar
+blood pkg add github:calionauta/datastar.blood@v0.8.1 --name datastar
 blood pkg lock
 ```
 
@@ -14,7 +14,7 @@ Or in `package.blood`:
 ```blood
 Dep {
     name: "datastar"
-    source: .Git { url: "https://github.com/calionauta/datastar.blood.git", tag: "v0.7.0" }
+    source: .Git { url: "https://github.com/calionauta/datastar.blood.git", tag: "v0.8.1" }
     caps: []
 }
 ```
@@ -96,7 +96,7 @@ let findings = datastar.lint.lint_exchange(page_html, sse_body, cfg)
 datastar.lint.assert_no_errors(findings)?
 ```
 
-- **HTML rules (`lint_html`)**: `UNKNOWN_ATTR`, `UNKNOWN_ATTR_TYPO` (Levenshtein suggestion), `KEY_NOT_ALLOWED`, `INVALID_MODIFIER`, `PRO_ATTR` (`strict_pro: true`, includes `data-match-media`), `FOREIGN_ATTR`, `INLINE_JS_HANDLER`, `ON_INIT_NO_EVENT`, `ON_LOAD_NO_EVENT`, `ON_DOM_CONTENT_LOADED_NO_EVENT`, `ON_RESIZE_NO_EVENT`, `ON_HASHCHANGE_NO_EVENT`, `PATCH_ELEMENTS_NO_ID`, `BIND_NO_NAME`, `BIND_NON_FORM`, `FORM_SUBMIT_MISSING`, `INDICATOR_AFTER_INIT`.
+- **HTML rules (`lint_html`)**: `UNKNOWN_ATTR`, `UNKNOWN_ATTR_TYPO` (Levenshtein suggestion), `KEY_NOT_ALLOWED`, `INVALID_MODIFIER`, `PRO_ATTR` (`strict_pro: true`, includes `data-match-media`), `FOREIGN_ATTR`, `INLINE_JS_HANDLER`, `ON_INIT_NO_EVENT`, `ON_LOAD_NO_EVENT`, `ON_DOM_CONTENT_LOADED_NO_EVENT`, `ON_RESIZE_NO_EVENT`, `ON_HASHCHANGE_NO_EVENT`, `PATCH_ELEMENTS_NO_ID`, `BIND_NO_NAME`, `BIND_NON_FORM`, `FORM_SUBMIT_MISSING`, `INDICATOR_AFTER_INIT`, `UNSAFE_URL_ATTR`, `UNSAFE_SRCDOC`, `ORPHAN_HTML_TARGET`.
 - **SSE & cross-reference rules (`lint_sse`, `lint_exchange`)**: `PATCH_ELEMENTS_NO_TARGET`, `PATCH_SELECTOR_EMPTY`, `PATCH_SIGNALS_NOT_OBJECT`, `EXECUTE_SCRIPT_EMPTY`, `CROSSREF_ORPHAN_SELECTOR`, `CLIENT_BOUND_SIGNAL_WRITTEN` (allows `onlyIfMissing: true`).
 - **Suppression & config policy**: enforces `SUPPRESS_UNKNOWN_CODE`, `SUPPRESS_NO_REASON`, `SUPPRESS_BLOCKED` (for silent-failure rules), `SUPPRESS_UNUSED`, and `ALLOW_REDUNDANT_CORE` (flags core attrs like `data-nonce` in `allowed_data_attrs`). `LintAllow.target` scopes a suppression to one signal, selector ID, or attribute; `allowed_data_attrs` also supports trailing prefix wildcards (e.g. `"data-tl-*"`). Use `assert_clean(findings)` to fail on warnings as well as errors.
 - **Outputs**: `format_findings(findings)` (human & LLM readable) and `findings_to_json(findings)` (machine readable).
@@ -174,26 +174,26 @@ Fail-fast contracts: `el(tag)` rejects non-lowercase/invalid tag names, `El.attr
 
 `datastar.lint.PRO_ATTR` now names the compat helper to use, detects Pro actions inside expressions (`@clipboard(`, `@fit(`, `@intl(`), and every finding's JSON carries a `"help"` field. `datastar.lint.code_help(code)` explains one diagnostic (failure mode, fix, shim) and `datastar.lint.known_codes()` lists all 31 codes.
 
-## Safe HTML/URL/Secret, Tier 0 Native HTML & BLAKE3 Assets (v0.8.0)
+## Safe HTML/URL/Secret, Tier 0 Native HTML & BLAKE3 Assets (v0.8.0 → hardened in v0.8.1)
 
 Zero new dependencies or capabilities (`deps: []`, `caps: []` preserved).
 
 ### `datastar.html` safety & Tier 0 helpers (`src/safe.blood`, `src/native.blood`)
 
-- **Escaping & sealed wrappers:** `esc_html(s)` (clean fast-path, escapes `& < > " '` as `&#39;`), `escape_script_json(json)` (escapes `<`, `>`, `&`, `U+2028`, `U+2029`), `SafeHtml` (`escaped`, `raw_trusted`, `empty`, `join`, `as_str`, `into_str`), `SafeUrl` (`parse`, `local`, `or_fallback`, `as_str` — rejects `javascript:`, `vbscript:`, `data:`, protocol-relative `//`, `/\`, and control bytes), `is_safe_url`, `is_safe_data_image_url`, `is_safe_attr_name`, `is_url_attr`, and `Secret<T>` (no `Show` or `std.Json`).
+- **Escaping & sealed wrappers:** `esc_html(s)` (clean fast-path, escapes `& < > " '` as `&#39;`), `escape_script_json(json)` (escapes `<`, `>`, `&`, `U+2028`, `U+2029`), `SafeHtml` (`escaped`, `raw_trusted`, `empty`, `join`, `as_str`, `into_str`), `SafeUrl` (`parse`, `local`, `or_fallback`, `as_str` — rejects `javascript:`, `vbscript:`, `data:`, protocol-relative `//`, `/\`, leading `\`, and control bytes), `is_safe_url`, `is_safe_data_image_url` (strict `;`/`,` delimiter after exact `data:image/*` MIME), `is_safe_attr_name`, `is_url_attr`, and `Secret<T>` (no `Show` or `std.Json`).
 - **Safe `El` methods:** `El.kv`, `El.bool_attr`, `El.id`, `El.class`, `El.href`, `El.src`, `El.action`, `El.safe`, `El.to_safe_html` (existing `El.attr`/`El.raw` preserved).
 - **Tier 0 native HTML attributes:** `popover_attr(.Auto|.Manual|.Hint)`, `popover_target_attrs(id, .Toggle|.Show|.Hide)`, `command_attrs(id, .ShowModal|.Close|.TogglePopover|.ShowPopover|.HidePopover)`, `dialog_closedby_attr(.Any|.CloseRequest|.None)`, and `details_group_attr(group)`.
 
 ### `datastar.assets` (`src/assets.blood`)
 
 - Pure BLAKE3 fingerprinting using `std.hash.blake3`: `blake3_short`, `blake3_short_str`, `etag_for`, `etag_for_str`, `matches_etag` (`*`, comma lists, `W/`), `fingerprint_path`, `parse_fingerprinted_path`, `immutable_headers`, `datastar_js_hash`, `datastar_js_etag`.
-- `AssetManifest`: `new`, `register_bytes`, `register_str`, `url`, `resolve` (valid hash → `is_immutable: true`; tampered hash → `.None` for `404`; canonical path → `is_immutable: false`), `rewrite_html_refs`.
+- `AssetManifest`: `new`, `register_bytes`, `register_str`, `url`, `resolve` (valid hash → `is_immutable: true`; tampered hash → `.None` for `404`; canonical path → `is_immutable: false`), `rewrite_html_refs`, `rewrite_css_urls` (rewrites single-quoted, double-quoted, and unquoted CSS `url(...)` references).
 
 ### New `datastar.lint` rules
 
-- `UNSAFE_URL_ATTR` (unsuppressible error): blocks `javascript:`, `vbscript:`, and non-image `data:` URLs while allowing `data:image/*` on `<img>` and `<link>`.
+- `UNSAFE_URL_ATTR` (unsuppressible error): decodes ASCII HTML entities (`&#DEC;`, `&#xHEX;`, `&colon;`, `&tab;`, `&newline;`) before checking schemes; blocks `javascript:`, `vbscript:`, and non-image `data:` URLs while allowing exact `data:image/*` on `<img>` and `<link>`.
 - `UNSAFE_SRCDOC` (unsuppressible error): blocks `srcdoc`.
-- `ORPHAN_HTML_TARGET` (warning, full documents only): flags `popovertarget` / `commandfor` targeting a missing `id`.
+- `ORPHAN_HTML_TARGET` (warning, full documents only): flags empty or missing `popovertarget` / `commandfor` target IDs.
 
 ### `bloodstream` (`pkg/stream`) — typed signal frames for Blood-to-Blood UIs
 

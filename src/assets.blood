@@ -290,6 +290,21 @@ pub fn AssetManifest.rewrite_html_refs(m: AssetManifest, html: str) -> str {
     out
 }
 
+/// Rewrite exact CSS `url('<logical>')`, `url("<logical>")`, and `url(<logical>)` references.
+pub fn AssetManifest.rewrite_css_urls(m: AssetManifest, css: str) -> str {
+    let out = css.clone()
+    for e in m.entries {
+        if !out.contains(e.logical_path) { continue }
+        let sq = "url('${e.logical_path}')"
+        if out.contains(sq) { out = out.replace(sq, "url('${e.fingerprinted_path}')") }
+        let dq = "url(\"${e.logical_path}\")"
+        if out.contains(dq) { out = out.replace(dq, "url(\"${e.fingerprinted_path}\")") }
+        let uq = "url(${e.logical_path})"
+        if out.contains(uq) { out = out.replace(uq, "url(${e.fingerprinted_path})") }
+    }
+    out
+}
+
 /// Standard immutable caching headers for content-hashed static assets.
 pub fn immutable_headers(content_type: str, etag: str) -> Vec<(str, str)> {
     [

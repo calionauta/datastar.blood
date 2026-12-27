@@ -261,7 +261,16 @@ test "security lint rules block unsafe urls and srcdoc while allowing image data
 
     // Data image favicons and inline <img> data URIs stay clean
     let ok_html = "<!doctype html><html><head><link rel=\"icon\" type=\"image/svg+xml\" href=\"data:image/svg+xml,%3Csvg/%3E\"></head><body><img src=\"data:image/png;base64,AA==\" alt=\"ok\"><a href=\"https://example.com\">ext</a></body></html>"
-    datastar.lint.assert_clean(datastar.lint.lint_html(ok_html, cfg))?
+    datastar.lint.assert_clean(datastar.lint.lint_html(ok_html, cfg.clone()))?
+
+    // Entity-obfuscated schemes and bogus data:image MIME suffixes must be caught
+    let ent_html = "<a href=\"&#106;avascript:alert(1)\">a</a><a href=\"&#x6a;avascript:alert(1)\">b</a><a href=\"javascript&colon;alert(1)\">c</a><a href=\"javascript&#58;alert(1)\">d</a><img src=\"data:image/png-bogus,x\" alt=\"e\">"
+    let ent_fs = datastar.lint.lint_html(ent_html, cfg)
+    let ent_hits: i64 = 0
+    for f in ent_fs {
+        if f.code == "UNSAFE_URL_ATTR" { ent_hits += 1 }
+    }
+    assert ent_hits == 5
 }
 
 test "ORPHAN_HTML_TARGET fires on full documents and skips partial fragments" {
@@ -269,13 +278,13 @@ test "ORPHAN_HTML_TARGET fires on full documents and skips partial fragments" {
     let partial = "<button type=\"button\" commandfor=\"modalInShell\" command=\"show-modal\">Open</button>"
     datastar.lint.assert_clean(datastar.lint.lint_html(partial, cfg.clone()))?
 
-    let bad_doc = "<!doctype html><html><body><button type=\"button\" commandfor=\"missingDlg\" command=\"show-modal\">Open</button><button type=\"button\" popovertarget=\"missingPop\">Menu</button></body></html>"
+    let bad_doc = "<!doctype html><html><body><button type=\"button\" commandfor=\"missingDlg\" command=\"show-modal\">Open</button><button type=\"button\" popovertarget=\"missingPop\">Menu</button><button type=\"button\" commandfor=\"\">Empty1</button><button type=\"button\" popovertarget=\"\">Empty2</button></body></html>"
     let fs = datastar.lint.lint_html(bad_doc, cfg.clone())
     let orphan_hits: i64 = 0
     for f in fs {
         if f.code == "ORPHAN_HTML_TARGET" { orphan_hits += 1 }
     }
-    assert orphan_hits == 2
+    assert orphan_hits == 4
 
     let good_doc = "<!doctype html><html><body><button type=\"button\" commandfor=\"dlg1\" command=\"show-modal\">Open</button><dialog id=\"dlg1\"></dialog><button type=\"button\" popovertarget=\"pop1\">Menu</button><div id=\"pop1\" popover=\"auto\"></div></body></html>"
     datastar.lint.assert_clean(datastar.lint.lint_html(good_doc, cfg))?

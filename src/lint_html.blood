@@ -328,6 +328,82 @@ priv struct HtmlTargetRef {
     col: i64,
 }
 
+priv fn hex_digit_val(b: u8) -> Option<u32> {
+    if b >= '0' && b <= '9' { .Some((b - '0').to_u32()) }
+    else if b >= 'a' && b <= 'f' { .Some((b - 'a' + 10u8).to_u32()) }
+    else if b >= 'A' && b <= 'F' { .Some((b - 'A' + 10u8).to_u32()) }
+    else { .None }
+}
+
+priv fn parse_num_entity(bytes: [u8], start: u64, n: u64) -> Option<(u8, u64)> {
+    let idx = start + 2u64
+    if idx >= n { return .None }
+    let is_hex = bytes[idx] == 'x' || bytes[idx] == 'X'
+    if is_hex { idx += 1u64 }
+    let base: u32 = if is_hex { 16u32 } else { 10u32 }
+    let acc: u32 = 0u32
+    let digits: u64 = 0u64
+    while idx < n {
+        let d_opt: Option<u32> = if is_hex {
+            hex_digit_val(bytes[idx])
+        } else if bytes[idx] >= '0' && bytes[idx] <= '9' {
+            .Some((bytes[idx] - '0').to_u32())
+        } else {
+            .None
+        }
+        let .Some(d) = d_opt else { break }
+        if acc <= 1024u32 {
+            acc = acc * base + d
+        }
+        digits += 1u64
+        idx += 1u64
+    }
+    if digits == 0u64 || acc == 0u32 || acc > 127u32 { return .None }
+    if idx < n && bytes[idx] == ';' { idx += 1u64 }
+    .Some((acc.to_u8(), idx))
+}
+
+priv fn match_named_ascii_entity(bytes: [u8], start: u64, n: u64) -> Option<(u8, u64)> {
+    let semi = start + 1u64
+    while semi < n && semi - start <= 10u64 && bytes[semi] != ';' {
+        semi += 1u64
+    }
+    if semi >= n || bytes[semi] != ';' { return .None }
+    let name = datastar.ascii_lower(slice_str(bytes, start + 1u64, semi))
+    match name {
+        "colon" => .Some((':', semi + 1u64))
+        "tab" => .Some(('\t', semi + 1u64))
+        "newline" => .Some(('\n', semi + 1u64))
+        _ => .None
+    }
+}
+
+priv fn decode_attr_entities_ascii(s: str) -> str {
+    if !s.contains("&") { return s.clone() }
+    let raw = std.bytes.of_str(s)
+    let bytes = raw.view_of()
+    let n = bytes.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0u64
+    while i < n {
+        if bytes[i] == '&' && i + 1u64 < n {
+            let decoded = if bytes[i + 1u64] == '#' {
+                parse_num_entity(bytes, i, n)
+            } else {
+                match_named_ascii_entity(bytes, i, n)
+            }
+            if decoded is .Some((ch, next_i)) {
+                out.push_byte(ch)
+                i = next_i
+                continue
+            }
+        }
+        out.push_byte(bytes[i])
+        i += 1u64
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
 priv fn check_security_attr(
     tag: str,
     lower_name: str,
@@ -349,7 +425,8 @@ priv fn check_security_attr(
     if !datastar.html.is_url_attr(lower_name) {
         return
     }
-    let val = a.value.trim()
+    let decoded = decode_attr_entities_ascii(a.value)
+    let val = decoded.trim().clone()
     let .Some(sc) = datastar.html.extract_url_scheme(val) else { return }
     if sc == "javascript" || sc == "vbscript" {
         findings.push(Finding.new_targeted(
@@ -384,7 +461,17 @@ priv fn append_orphan_html_targets(
     mut findings: Vec<Finding>,
 ) {
     for r in refs {
-        if !contains_str(ids, r.target_id) {
+        if r.target_id.is_empty() {
+            findings.push(Finding.new_targeted(
+                "ORPHAN_HTML_TARGET",
+                .Warning,
+                r.line,
+                r.col,
+                r.attr_name,
+                "'${r.attr_name}' has an empty target id",
+                "Set '${r.attr_name}' to the id of an existing element in this document",
+            ))
+        } else if !contains_str(ids, r.target_id) {
             findings.push(Finding.new_targeted(
                 "ORPHAN_HTML_TARGET",
                 .Warning,
@@ -581,7 +668,7 @@ priv fn scan_html(html: str, cfg: LintConfig, run_rules: bool) -> (Vec<Finding>,
                 has_id = true
                 push_unique(mut ids, a.value.trim().clone())
             }
-            if run_rules && (lower_name == "popovertarget" || lower_name == "commandfor") && !a.value.trim().is_empty() {
+            if run_rules && (lower_name == "popovertarget" || lower_name == "commandfor") {
                 target_refs.push(HtmlTargetRef {
                     target_id: a.value.trim().clone(),
                     attr_name: lower_name.clone(),

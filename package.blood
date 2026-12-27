@@ -1,6 +1,6 @@
 Package {
     name: "datastar"
-    version: "0.8.0"
+    version: "0.8.1"
     caps: []
     deps: []
     unloaded: ["src/bench.blood"]

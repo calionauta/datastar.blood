@@ -523,7 +523,11 @@ test "safe html esc_html script json SafeUrl Secret and El builders" {
     assert !datastar.html.is_safe_url("data:text/html,<script>alert(1)</script>")
     assert !datastar.html.is_safe_url("//evil.com/phish")
     assert !datastar.html.is_safe_url("/\\evil.com/phish")
+    assert !datastar.html.is_safe_url("\\\\evil.com/phish")
+    assert !datastar.html.is_safe_url("\\/evil.com/phish")
     assert !datastar.html.is_safe_url("/bad\nurl")
+    assert datastar.html.is_safe_data_image_url("data:image/png;base64,AA==")
+    assert !datastar.html.is_safe_data_image_url("data:image/png-evil,abc")
 
     let bad_url: Option<datastar.html.SafeUrl> = try { datastar.html.SafeUrl.parse("javascript:void(0)")? }
     assert bad_url is .None
@@ -612,6 +616,13 @@ test "blake3 asset manifest fingerprinting resolution etag and html rewrite" {
     assert rw.contains("href=\"$fp_css\"")
     assert rw.contains("src=\"$fp_css\"")
     assert rw.contains("href=\"/assets/styles.css.bak\"")
+    // CSS url() rewrite handles single-quoted, double-quoted, and unquoted refs without touching unrelated paths
+    let css = "@font-face{src:url('/assets/fonts/fraunces-latin.woff2')}.a{background:url(\"/assets/styles.css\")}.b{background:url(/assets/styles.css)}.c{background:url('/assets/other.png')}"
+    let css_rw = m.rewrite_css_urls(css)
+    assert css_rw.contains("url('$fp_font')")
+    assert css_rw.contains("url(\"$fp_css\")")
+    assert css_rw.contains("url($fp_css)")
+    assert css_rw.contains("url('/assets/other.png')")
     assert datastar.assets.datastar_js_hash().len() == 12
     assert datastar.assets.datastar_js_etag().starts_with("\"")
 }

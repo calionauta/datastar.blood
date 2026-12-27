@@ -179,7 +179,7 @@ pub fn is_safe_url(raw: str) -> bool {
     let bytes_buf = std.bytes.of_str(s)
     let bytes = bytes_buf.view_of()
     if has_ctl_bytes(bytes) { return false }
-    if s.starts_with("//") || s.starts_with("/\\") { return false }
+    if s.starts_with("//") || s.starts_with("/\\") || s.starts_with("\\") { return false }
     let b0 = bytes[0]
     if b0 == '/' || b0 == '#' || b0 == '?' { return true }
     if s.starts_with("./") || s.starts_with("../") { return true }
@@ -189,19 +189,23 @@ pub fn is_safe_url(raw: str) -> bool {
     }
 }
 
+priv fn has_data_image_mime(low: str, mime: str) -> bool {
+    low.starts_with("data:image/$mime;") || low.starts_with("data:image/$mime,")
+}
+
 /// Returns true strictly for safe raster/SVG `data:image/*` URLs (without control chars).
 pub fn is_safe_data_image_url(raw: str) -> bool {
     let s = raw.trim()
     let bytes_buf = std.bytes.of_str(s)
     if has_ctl_bytes(bytes_buf.view_of()) { return false }
     let low = datastar.ascii_lower(s)
-    low.starts_with("data:image/svg+xml")
-        || low.starts_with("data:image/png")
-        || low.starts_with("data:image/jpeg")
-        || low.starts_with("data:image/webp")
-        || low.starts_with("data:image/gif")
-        || low.starts_with("data:image/avif")
-        || low.starts_with("data:image/x-icon")
+    has_data_image_mime(low, "svg+xml")
+        || has_data_image_mime(low, "png")
+        || has_data_image_mime(low, "jpeg")
+        || has_data_image_mime(low, "webp")
+        || has_data_image_mime(low, "gif")
+        || has_data_image_mime(low, "avif")
+        || has_data_image_mime(low, "x-icon")
 }
 
 /// Validate an HTML/SVG attribute name. Refuses `on*` handlers, `srcdoc`, and markup-breaking bytes;
