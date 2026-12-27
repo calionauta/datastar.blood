@@ -3,7 +3,7 @@ Package {
     version: "0.1.0"
     caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
     deps: [
-        Dep { name: "datastar", source: .Git { url: "https://github.com/calionauta/datastar.blood", tag: "v0.7.0" } }
+        Dep { name: "datastar", source: .Git { url: "https://github.com/calionauta/datastar.blood", tag: "v0.8.0" } }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
     grants: [
