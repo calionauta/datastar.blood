@@ -1,6 +1,6 @@
 namespace datastar
 
-/// Validated non-empty CSS selector (cannot be blank at runtime when constructed via `Selector.parse`).
+/// Validated non-empty CSS selector (cannot be blank when constructed via `Selector.parse`).
 pub struct Selector {
     priv raw: str,
 }
@@ -70,6 +70,11 @@ pub fn SignalName.const_name(raw: str) -> SignalName {
     SignalName { raw: raw.clone() }
 }
 
+/// Helper called by `@derive(datastar.Signals)` expansions to emit `SignalName` fields.
+pub fn signal_const(name: str) -> SignalName {
+    SignalName.const_name(name)
+}
+
 pub fn SignalName.parse(name: str) -> SignalName fails { DatastarError } {
     let t = name.trim()
     if t.is_empty() {
@@ -103,94 +108,9 @@ pub fn SignalName.as_str(s: SignalName) -> str {
     s.raw.clone()
 }
 
-/// Returns the Datastar expression reference (e.g. `"$$searchQuery"`).
+/// Returns the Datastar expression reference (e.g. `"$searchQuery"`).
 pub fn SignalName.ref_expr(s: SignalName) -> str {
     "$$${s.raw}"
-}
-
-/// Explicit marker type for two-way `data-bind` client-owned inputs.
-/// Intentionally has no `patch_signals` helper so background server merges
-/// are guided away from clobbering live user input.
-pub struct ClientSignal<T> {
-    pub value: T,
-}
-
-/// Events that only fire reliably on `window` (prevents `ON_LOAD_NO_EVENT`,
-/// `ON_RESIZE_NO_EVENT`, `ON_HASHCHANGE_NO_EVENT` at compile time).
-pub enum WindowEvent {
-    Load,
-    Resize,
-    HashChange,
-    PopState,
-    Scroll,
-    KeyDown,
-    KeyUp,
-    Focus,
-    Blur,
-}
-
-pub fn WindowEvent.as_str(ev: WindowEvent) -> str {
-    match ev {
-        .Load => "load"
-        .Resize => "resize"
-        .HashChange => "hashchange"
-        .PopState => "popstate"
-        .Scroll => "scroll"
-        .KeyDown => "keydown"
-        .KeyUp => "keyup"
-        .Focus => "focus"
-        .Blur => "blur"
-    }
-}
-
-/// Events that fire on `document` (prevents `ON_DOM_CONTENT_LOADED_NO_EVENT` at compile time).
-pub enum DocumentEvent {
-    DomContentLoaded,
-    VisibilityChange,
-    KeyDown,
-    Click,
-}
-
-pub fn DocumentEvent.as_str(ev: DocumentEvent) -> str {
-    match ev {
-        .DomContentLoaded => "DOMContentLoaded"
-        .VisibilityChange => "visibilitychange"
-        .KeyDown => "keydown"
-        .Click => "click"
-    }
-}
-
-/// Valid modifiers for `data-on:*` attributes.
-pub enum OnModifier {
-    Once,
-    Passive,
-    Capture,
-    Prevent,
-    Stop,
-    Outside,
-    Window,
-    Document,
-    ViewTransition,
-    DelayMs(i64),
-    DebounceMs(i64),
-    ThrottleMs(i64),
-}
-
-pub fn OnModifier.as_str(m: OnModifier) -> str {
-    match m {
-        .Once => "__once"
-        .Passive => "__passive"
-        .Capture => "__capture"
-        .Prevent => "__prevent"
-        .Stop => "__stop"
-        .Outside => "__outside"
-        .Window => "__window"
-        .Document => "__document"
-        .ViewTransition => "__viewtransition"
-        .DelayMs(ms) => "__delay.${ms}ms"
-        .DebounceMs(ms) => "__debounce.${ms}ms"
-        .ThrottleMs(ms) => "__throttle.${ms}ms"
-    }
 }
 
 /// Escape `&`, `"`, `<`, `>` for a double-quoted HTML attribute value.
@@ -207,92 +127,29 @@ pub fn esc_attr_val(s: str) -> str {
     }
     if !needs { return s.clone() }
     let b = std.text.Builder.new()
-    for c in raw.view_of() {
+    let n = probe.len()
+    i = 0
+    while i < n {
+        let c = probe[i]
         match c {
             '&' => b.push_str("&amp;")
             '"' => b.push_str("&quot;")
             '<' => b.push_str("&lt;")
             '>' => b.push_str("&gt;")
-            _ => b.push_byte(c)
+            ch if ch < 128u8 => b.push_byte(ch)
+            _ => {
+                let start = i
+                i += 1
+                while i < n && (probe[i] & 0xc0u8) == 0x80u8 {
+                    i += 1
+                }
+                b.push_utf8_lossy(probe[start..i])
+                continue
+            }
         }
+        i += 1
     }
     b.finish()
-}
-
-pub fn attr_init(expr: str) -> str {
-    "data-init=\"${esc_attr_val(expr)}\""
-}
-
-pub fn attr_effect(expr: str) -> str {
-    "data-effect=\"${esc_attr_val(expr)}\""
-}
-
-pub fn attr_show(expr: str) -> str {
-    "data-show=\"${esc_attr_val(expr)}\""
-}
-
-pub fn attr_text(expr: str) -> str {
-    "data-text=\"${esc_attr_val(expr)}\""
-}
-
-pub fn attr_signals(json: str) -> str {
-    "data-signals=\"${esc_attr_val(json)}\""
-}
-
-pub fn attr_signals_if_missing(json: str) -> str {
-    "data-signals__ifmissing=\"${esc_attr_val(json)}\""
-}
-
-pub fn attr_bind(sig: SignalName) -> str {
-    "data-bind=\"${sig.as_str()}\""
-}
-
-pub fn attr_class(cls: str, expr: str) -> str {
-    "data-class:$cls=\"${esc_attr_val(expr)}\""
-}
-
-pub fn attr_style(prop: str, expr: str) -> str {
-    "data-style:$prop=\"${esc_attr_val(expr)}\""
-}
-
-pub fn attr_indicator(sig: SignalName) -> str {
-    "data-indicator=\"${sig.as_str()}\""
-}
-
-pub fn attr_on(event_name: str, expr: str, mods: Vec<OnModifier>) -> str {
-    let mb = std.text.Builder.new()
-    for m in mods {
-        mb.push_str(m.as_str())
-    }
-    "data-on:$event_name${mb.finish()}=\"${esc_attr_val(expr)}\""
-}
-
-pub fn attr_on_click(expr: str) -> str {
-    attr_on("click", expr, [])
-}
-
-pub fn attr_on_submit(expr: str) -> str {
-    attr_on("submit", expr, [.Prevent])
-}
-
-/// Always attaches `__window` so `load`, `resize`, and `hashchange` actually fire.
-pub fn attr_on_window(ev: WindowEvent, expr: str) -> str {
-    attr_on(ev.as_str(), expr, [.Window])
-}
-
-/// Always attaches `__document` so `DOMContentLoaded` and `visibilitychange` actually fire.
-pub fn attr_on_document(ev: DocumentEvent, expr: str) -> str {
-    attr_on(ev.as_str(), expr, [.Document])
-}
-
-/// Always emits valid `data-on-interval__duration.<ms>ms`.
-pub fn attr_on_interval(duration_ms: i64, expr: str) -> str {
-    let ms = if duration_ms > 0 { duration_ms } else { 1000 }
-    "data-on-interval__duration.${ms}ms=\"${esc_attr_val(expr)}\""
-}
-
-pub fn attr_on_signal_patch(expr: str) -> str {
-    "data-on-signal-patch=\"${esc_attr_val(expr)}\""
 }
 
 /// True when `name` is a safe HTML attribute name (`data-on:click`, `aria-label`, `@x`).
@@ -303,46 +160,6 @@ pub fn is_html_attr_name(name: str) -> bool {
         if !is_attr_name_byte(b) { return false }
     }
     true
-}
-
-/// True when `raw` is one or more space-separated well-formed HTML attributes
-/// (`name="value"` or boolean `name`), with no raw quote or angle bracket in values —
-/// exactly what `datastar.attr_*`, `datastar.compat.*` and `datastar.html` produce.
-pub fn is_html_attr_list(raw: str) -> bool {
-    let bs = std.bytes.of_str(raw)
-    let src = bs.view_of()
-    let i: u64 = 0
-    let n = src.len()
-    let had = false
-    while i < n {
-        while i < n && src[i] == ' ' { i += 1 }
-        if i >= n { break }
-        let ns = i
-        while i < n && is_attr_name_byte(src[i]) { i += 1 }
-        if i == ns { return false }
-        if i < n && src[i] == '=' {
-            match quoted_value_end(src, i + 1) {
-                .Some(end) => { i = end }
-                .None => { return false }
-            }
-        }
-        if i < n && src[i] != ' ' { return false }
-        had = true
-    }
-    had
-}
-
-/// Index just past the closing `"` when `src[at]` opens a clean double-quoted value.
-priv fn quoted_value_end(src: [u8], at: u64) -> Option<u64> {
-    let n = src.len()
-    if at >= n || src[at] != '"' { return .None }
-    let i = at + 1
-    while i < n && src[i] != '"' {
-        if src[i] == '<' || src[i] == '>' { return .None }
-        i += 1
-    }
-    if i >= n { return .None }
-    .Some(i + 1)
 }
 
 priv fn is_attr_name_byte(b: u8) -> bool {

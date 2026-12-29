@@ -1,6 +1,7 @@
 namespace datastar
 
 /// Structured error kinds returned by the Datastar SDK.
+@derive(Copy, Eq)
 pub enum ErrorKind {
     InvalidJson,
     MissingSignals,
@@ -20,9 +21,6 @@ pub enum ErrorKind {
     IgnoredRemoveElements,
     InvalidAttribute,
     EmptyArgument,
-    DuplicateSignal,
-    WrongEvent,
-    UnsafeUrl,
 }
 
 /// AI-friendly error carrying a stable `code`, explanation `message`, and actionable `fix`.
@@ -196,7 +194,7 @@ pub fn DatastarError.invalid_attribute(msg: str) -> DatastarError {
         kind: .InvalidAttribute,
         code: "INVALID_ATTRIBUTE",
         message: msg.clone(),
-        fix: "Build attributes with datastar.attr_* or datastar.compat.* and pass them to El.attr, or write name=\"value\" yourself",
+        fix: "Pass a valid HTML attribute name containing only [A-Za-z0-9-_:.@]",
     }
 }
 
@@ -206,32 +204,5 @@ pub fn DatastarError.empty_argument(msg: str) -> DatastarError {
         code: "EMPTY_ARGUMENT",
         message: msg.clone(),
         fix: "Pass the non-empty value the helper needs; an empty expression or name emits an attribute that silently does nothing",
-    }
-}
-
-pub fn DatastarError.duplicate_signal(msg: str) -> DatastarError {
-    DatastarError {
-        kind: .DuplicateSignal,
-        code: "DUPLICATE_SIGNAL",
-        message: msg.clone(),
-        fix: "Declare each signal once per Signals collector; reuse the Sig handle it returned",
-    }
-}
-
-pub fn DatastarError.wrong_event(msg: str) -> DatastarError {
-    DatastarError {
-        kind: .WrongEvent,
-        code: "WRONG_EVENT",
-        message: msg.clone(),
-        fix: "Dispatch on ev.event: read_patch and encode_sse accept only datastar-patch-signals",
-    }
-}
-
-pub fn DatastarError.unsafe_url(msg: str) -> DatastarError {
-    DatastarError {
-        kind: .UnsafeUrl,
-        code: "UNSAFE_URL",
-        message: msg.clone(),
-        fix: "Use a single-slash relative path or an https:, http:, mailto:, or tel: URL (never javascript:, vbscript:, data:, //, or control bytes)",
     }
 }

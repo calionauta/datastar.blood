@@ -1,90 +1,10 @@
-namespace datastar.tests
+namespace datastar.lint.tests
 
 priv fn has_code(findings: Vec<datastar.lint.Finding>, code: str) -> bool {
     for f in findings {
         if f.code == code { return true }
     }
     false
-}
-
-test "typed builders and validated selectors element ids and signals" {
-    let eid = datastar.ElementId.parse("feed")?
-    assert eid.as_str() == "feed"
-    assert eid.to_selector().as_str() == "#feed"
-
-    let bad_eid1: Option<datastar.ElementId> = try datastar.ElementId.parse("#feed")
-    assert bad_eid1 is .None
-    let bad_eid2: Option<datastar.ElementId> = try datastar.ElementId.parse("my feed")
-    assert bad_eid2 is .None
-
-    let sel = datastar.Selector.by_id("panel")?
-    assert sel.as_str() == "#panel"
-    let bad_sel: Option<datastar.Selector> = try datastar.Selector.parse("   ")
-    assert bad_sel is .None
-
-    let sig = datastar.SignalName.parse("user.searchQuery")?
-    assert sig.as_str() == "user.searchQuery"
-    assert sig.ref_expr() == "$$user.searchQuery"
-    let bad_sig: Option<datastar.SignalName> = try datastar.SignalName.parse("123bad")
-    assert bad_sig is .None
-
-    assert datastar.attr_bind(sig) == "data-bind=\"user.searchQuery\""
-    assert datastar.attr_on_click("@get('/x')") == "data-on:click=\"@get('/x')\""
-    assert datastar.attr_on_submit("@post('/go')") == "data-on:submit__prevent=\"@post('/go')\""
-    assert datastar.attr_on_window(.Resize, "measure()") == "data-on:resize__window=\"measure()\""
-    assert datastar.attr_on_window(.Load, "boot()") == "data-on:load__window=\"boot()\""
-    assert datastar.attr_on_window(.HashChange, "route()") == "data-on:hashchange__window=\"route()\""
-    assert datastar.attr_on_document(.DomContentLoaded, "ready()") == "data-on:DOMContentLoaded__document=\"ready()\""
-    assert datastar.attr_on_interval(1500, "@get('/live')") == "data-on-interval__duration.1500ms=\"@get('/live')\""
-    assert datastar.attr_class("act", "$$page === 'home'") == "data-class:act=\"$$page === 'home'\""
-}
-
-test "strict SseWriter try_* validators return AI-friendly errors" {
-    let w = datastar.SseWriter.new()
-    let sel = datastar.Selector.by_id("gone")?
-    w.try_remove_elements(sel, datastar.SseEventOptions {})
-    assert w.finish().contains("data: selector #gone\ndata: mode remove")
-
-    let w2 = datastar.SseWriter.new()
-    let r_nosel: Result<(), datastar.DatastarError> = try { w2.try_patch_elements("<div>x</div>", datastar.PatchElementsOptions { mode: .Append })?; .Ok(()) } catch { e => .Err(e) }
-    match r_nosel {
-        .Err(e) => {
-            assert e.code == "PATCH_ELEMENTS_NO_TARGET"
-            assert e.format().contains("[ERROR] PATCH_ELEMENTS_NO_TARGET")
-            assert e.format().contains("fix:")
-        }
-        .Ok(()) => assert false
-    }
-
-    let w3 = datastar.SseWriter.new()
-    let r_vt: Result<(), datastar.DatastarError> = try { w3.try_patch_elements("<div id=\"a\"></div>", datastar.PatchElementsOptions { view_transition_selector: "#main" })?; .Ok(()) } catch { e => .Err(e) }
-    assert r_vt is .Err(_)
-
-    let w4 = datastar.SseWriter.new()
-    let r_noid: Result<(), datastar.DatastarError> = try { w4.try_patch_elements("<div>x</div>", datastar.PatchElementsOptions {})?; .Ok(()) } catch { e => .Err(e) }
-    assert r_noid is .Err(_)
-
-    let w5 = datastar.SseWriter.new()
-    let r_null: Result<(), datastar.DatastarError> = try { w5.try_patch_signals("null", datastar.PatchSignalsOptions {})?; .Ok(()) } catch { e => .Err(e) }
-    assert r_null is .Err(_)
-
-    let w6 = datastar.SseWriter.new()
-    let r_arr: Result<(), datastar.DatastarError> = try { w6.try_patch_signals("[1,2]", datastar.PatchSignalsOptions {})?; .Ok(()) } catch { e => .Err(e) }
-    assert r_arr is .Err(_)
-
-    let w7 = datastar.SseWriter.new()
-    let r_es: Result<(), datastar.DatastarError> = try { w7.try_execute_script("   ", datastar.ExecuteScriptOptions {})?; .Ok(()) } catch { e => .Err(e) }
-    assert r_es is .Err(_)
-
-    let w8 = datastar.SseWriter.new()
-    let r_dup: Result<(), datastar.DatastarError> = try { w8.try_execute_script("x()", datastar.ExecuteScriptOptions { auto_remove: true, attributes: [("data-effect", "foo")] })?; .Ok(()) } catch { e => .Err(e) }
-    assert r_dup is .Err(_)
-
-    let w9 = datastar.SseWriter.new()
-    w9.try_patch_elements("<div id=\"ok\">1</div>", datastar.PatchElementsOptions {})?
-    w9.try_patch_signals("{\"ok\":true}", datastar.PatchSignalsOptions {})?
-    w9.try_execute_script("console.log('ok')", datastar.ExecuteScriptOptions {})?
-    assert w9.finish().contains("id=\"ok\"")
 }
 
 test "datastar.lint html catches typos events modifiers foreign handlers and forms" {
@@ -118,7 +38,6 @@ test "datastar.lint html catches typos events modifiers foreign handlers and for
     assert json.starts_with("[") && json.ends_with("]")
     assert json.contains("\"code\":\"ON_INIT_NO_EVENT\"")
 
-    // Clean HTML using valid attributes & quoted '>' produces zero findings
     let clean = "<div id=\"app\" data-on:click=\"$$x > 1\" data-on:resize__window=\"r()\" data-on:DOMContentLoaded__document=\"d()\" data-on-interval__duration.1500ms=\"@get('/live')\" data-custom=\"1\"><form data-on:submit=\"@post('/go')\"><input name=\"q\" data-bind=\"searchQuery\" /></form></div>"
     let clean_fs = datastar.lint.lint_html(clean, datastar.lint.LintConfig { allowed_data_attrs: ["data-custom"] })
     assert clean_fs.is_empty()
@@ -127,7 +46,6 @@ test "datastar.lint html catches typos events modifiers foreign handlers and for
 test "datastar.lint exchange cross-references orphan selectors and bound signals" {
     let page = "<div id=\"feed\"></div><form data-on:submit=\"@post('/s')\"><input name=\"q\" data-bind=\"searchQuery\" /></form>"
 
-    // Orphan selector + clobbering bound signal
     let w_bad = datastar.SseWriter.new()
     w_bad.patch_elements("<div id=\"missing\">hi</div>", datastar.PatchElementsOptions { selector: "#missing", mode: .Inner })
     w_bad.patch_signals("{\"searchQuery\":\"stale\",\"count\":1}", datastar.PatchSignalsOptions {})
@@ -135,7 +53,6 @@ test "datastar.lint exchange cross-references orphan selectors and bound signals
     assert has_code(f_bad, "CROSSREF_ORPHAN_SELECTOR")
     assert has_code(f_bad, "CLIENT_BOUND_SIGNAL_WRITTEN")
 
-    // Valid target + onlyIfMissing allowed for initial seed
     let w_ok = datastar.SseWriter.new()
     w_ok.patch_elements("<div id=\"feed\">updated</div>", datastar.PatchElementsOptions {})
     w_ok.patch_signals("{\"searchQuery\":\"seed\"}", datastar.PatchSignalsOptions { only_if_missing: true })
@@ -143,6 +60,15 @@ test "datastar.lint exchange cross-references orphan selectors and bound signals
     let f_ok = datastar.lint.lint_exchange(page, w_ok.finish(), datastar.lint.LintConfig {})
     assert f_ok.is_empty()
     datastar.lint.assert_no_errors(f_ok)?
+}
+
+test "datastar.lint sse validates missing targets, empty selectors, non-object signals, and empty scripts" {
+    let raw_sse = "event: datastar-patch-elements\ndata: mode inner\ndata: elements <p>x</p>\n\nevent: datastar-patch-elements\ndata: selector    \ndata: mode remove\n\nevent: datastar-patch-signals\ndata: signals [1,2]\n\nevent: datastar-patch-elements\ndata: selector body\ndata: mode append\ndata: elements <script></script>\n\n"
+    let fs = datastar.lint.lint_sse(raw_sse, datastar.lint.LintConfig {})
+    assert has_code(fs, "PATCH_ELEMENTS_NO_TARGET")
+    assert has_code(fs, "PATCH_SELECTOR_EMPTY")
+    assert has_code(fs, "PATCH_SIGNALS_NOT_OBJECT")
+    assert has_code(fs, "EXECUTE_SCRIPT_EMPTY")
 }
 
 test "datastar.lint suppression policy enforces code reason blocklist and unused" {
@@ -162,7 +88,6 @@ test "datastar.lint suppression policy enforces code reason blocklist and unused
     assert has_code(fs, "SUPPRESS_UNUSED")
     assert has_code(fs, "UNKNOWN_ATTR_TYPO")
 
-    // Documented allow silences suppressible rule cleanly
     let ok_cfg = datastar.lint.LintConfig {
         allows: [
             datastar.lint.LintAllow { code: "UNKNOWN_ATTR", reason: "legacy widget attribute" },
@@ -172,7 +97,7 @@ test "datastar.lint suppression policy enforces code reason blocklist and unused
     assert fs2.is_empty()
 }
 
-test "lint PRO_ATTR points agents to the free compat shim and code_help explains every code" {
+test "lint PRO_ATTR points to Datastar Pro and optional datastar.sugar without coupling" {
     let cfg = datastar.lint.LintConfig { strict_pro: true }
     let fs = datastar.lint.lint_html("<div data-persist=\"count\"></div><div data-effect=\"@clipboard('x')\"></div><div data-on:click=\"@fit($$count, 0, 10, 0, 1)\"></div>", cfg)
     let pro_count: i64 = 0
@@ -181,14 +106,12 @@ test "lint PRO_ATTR points agents to the free compat shim and code_help explains
     }
     assert pro_count == 3
     let text = datastar.lint.format_findings(fs)
-    assert text.contains("datastar.compat.persist_signal")
-    assert text.contains("datastar.compat.clipboard")
-    assert text.contains("datastar.compat.fit")
-    assert text.contains("code_help")
+    assert text.contains("https://data-star.dev/pro")
+    assert text.contains("datastar.sugar")
 
     let help = datastar.lint.code_help("PRO_ATTR")
-    assert help.contains("datastar.compat.persist_signal")
-    assert help.contains("data-match-media -> datastar.compat.match_media_signal")
+    assert help.contains("https://data-star.dev/pro")
+    assert help.contains("datastar.sugar")
     assert datastar.lint.code_help("nope").contains("known_codes")
     let codes = datastar.lint.known_codes()
     assert codes.len() == 31
@@ -199,13 +122,13 @@ test "lint PRO_ATTR points agents to the free compat shim and code_help explains
 
     let json = datastar.lint.findings_to_json(fs)
     assert json.contains("\"help\":")
-    assert json.contains("datastar.compat")
+    assert json.contains("datastar.sugar")
 }
 
 test "lint supports scoped LintAllow.target wildcard prefixes match-media ALLOW_REDUNDANT_CORE and assert_clean" {
     let page = "<div id=\"app\" data-tl-node=\"1\" data-tl-detail=\"2\" data-match-media=\"(min-width: 48rem)\"><input data-bind=\"speech\" /><input data-bind=\"draft\" /></div>"
-    let w = datastar.SseWriter.new_text()
-    w.patch_signals("{\"speech\":\"\",\"draft\":\"clobbered\"}", datastar.PatchSignalsOptions {})
+    let buf = std.text.Builder.new()
+    datastar.write_patch_signals(mut buf, "{\"speech\":\"\",\"draft\":\"clobbered\"}", datastar.PatchSignalsOptions {})
     let cfg = datastar.lint.LintConfig {
         strict_pro: true,
         allowed_data_attrs: ["data-nonce", "data-tl-*"],
@@ -217,7 +140,7 @@ test "lint supports scoped LintAllow.target wildcard prefixes match-media ALLOW_
             },
         ],
     }
-    let fs = datastar.lint.lint_exchange(page, w.finish(), cfg)
+    let fs = datastar.lint.lint_exchange(page, buf.finish(), cfg)
     assert has_code(fs, "ALLOW_REDUNDANT_CORE")
     assert has_code(fs, "PRO_ATTR")
     assert has_code(fs, "CLIENT_BOUND_SIGNAL_WRITTEN")
@@ -240,7 +163,7 @@ test "lint supports scoped LintAllow.target wildcard prefixes match-media ALLOW_
 test "security lint rules block unsafe urls and srcdoc while allowing image data favicons" {
     let cfg = datastar.lint.LintConfig {}
     let bad_html = "<a href=\"JaVa\tScRiPt:alert(1)\">x</a><a href=\"data:text/html,hi\">y</a><iframe srcdoc=\"<b>z</b>\"></iframe>"
-    let fs = datastar.lint.lint_html(bad_html, cfg.clone())
+    let fs = datastar.lint.lint_html(bad_html, cfg)
     assert has_code(fs, "UNSAFE_URL_ATTR")
     assert has_code(fs, "UNSAFE_SRCDOC")
     let url_hits: i64 = 0
@@ -249,7 +172,6 @@ test "security lint rules block unsafe urls and srcdoc while allowing image data
     }
     assert url_hits == 2
 
-    // Attempting to suppress UNSAFE_URL_ATTR or UNSAFE_SRCDOC is blocked
     let sup_cfg = datastar.lint.LintConfig {
         allows: [
             datastar.lint.LintAllow { code: "UNSAFE_URL_ATTR", reason: "try bypass" },
@@ -259,11 +181,9 @@ test "security lint rules block unsafe urls and srcdoc while allowing image data
     let sup_fs = datastar.lint.lint_html(bad_html, sup_cfg)
     assert has_code(sup_fs, "SUPPRESS_BLOCKED")
 
-    // Data image favicons and inline <img> data URIs stay clean
     let ok_html = "<!doctype html><html><head><link rel=\"icon\" type=\"image/svg+xml\" href=\"data:image/svg+xml,%3Csvg/%3E\"></head><body><img src=\"data:image/png;base64,AA==\" alt=\"ok\"><a href=\"https://example.com\">ext</a></body></html>"
-    datastar.lint.assert_clean(datastar.lint.lint_html(ok_html, cfg.clone()))?
+    datastar.lint.assert_clean(datastar.lint.lint_html(ok_html, cfg))?
 
-    // Entity-obfuscated schemes and bogus data:image MIME suffixes must be caught
     let ent_html = "<a href=\"&#106;avascript:alert(1)\">a</a><a href=\"&#x6a;avascript:alert(1)\">b</a><a href=\"javascript&colon;alert(1)\">c</a><a href=\"javascript&#58;alert(1)\">d</a><img src=\"data:image/png-bogus,x\" alt=\"e\">"
     let ent_fs = datastar.lint.lint_html(ent_html, cfg)
     let ent_hits: i64 = 0
@@ -276,10 +196,10 @@ test "security lint rules block unsafe urls and srcdoc while allowing image data
 test "ORPHAN_HTML_TARGET fires on full documents and skips partial fragments" {
     let cfg = datastar.lint.LintConfig {}
     let partial = "<button type=\"button\" commandfor=\"modalInShell\" command=\"show-modal\">Open</button>"
-    datastar.lint.assert_clean(datastar.lint.lint_html(partial, cfg.clone()))?
+    datastar.lint.assert_clean(datastar.lint.lint_html(partial, cfg))?
 
     let bad_doc = "<!doctype html><html><body><button type=\"button\" commandfor=\"missingDlg\" command=\"show-modal\">Open</button><button type=\"button\" popovertarget=\"missingPop\">Menu</button><button type=\"button\" commandfor=\"\">Empty1</button><button type=\"button\" popovertarget=\"\">Empty2</button></body></html>"
-    let fs = datastar.lint.lint_html(bad_doc, cfg.clone())
+    let fs = datastar.lint.lint_html(bad_doc, cfg)
     let orphan_hits: i64 = 0
     for f in fs {
         if f.code == "ORPHAN_HTML_TARGET" { orphan_hits += 1 }
@@ -289,4 +209,3 @@ test "ORPHAN_HTML_TARGET fires on full documents and skips partial fragments" {
     let good_doc = "<!doctype html><html><body><button type=\"button\" commandfor=\"dlg1\" command=\"show-modal\">Open</button><dialog id=\"dlg1\"></dialog><button type=\"button\" popovertarget=\"pop1\">Menu</button><div id=\"pop1\" popover=\"auto\"></div></body></html>"
     datastar.lint.assert_clean(datastar.lint.lint_html(good_doc, cfg))?
 }
-

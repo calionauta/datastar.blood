@@ -404,6 +404,56 @@ priv fn decode_attr_entities_ascii(s: str) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
+priv fn has_ctl_bytes(bytes: [u8]) -> bool {
+    for b in bytes {
+        if b < 32u8 || b == 127u8 { return true }
+    }
+    false
+}
+
+priv fn is_url_attr(lower_name: str) -> bool {
+    match lower_name {
+        "href" | "src" | "action" | "formaction" | "poster" | "cite" | "xlink:href" => true
+        _ => false
+    }
+}
+
+priv fn extract_url_scheme(raw: str) -> Option<str> {
+    let s = raw.trim()
+    if s.is_empty() { return .None }
+    let bytes_buf = std.bytes.of_str(s)
+    let bytes = bytes_buf.view_of()
+    let scheme = std.bytes.Bytes.new()
+    for b in bytes {
+        if b <= 32u8 || b == 127u8 { continue }
+        if b == '/' || b == '?' || b == '#' { return .None }
+        if b == ':' {
+            return .Some(std.text.from_utf8_lossy(scheme.view_of()))
+        }
+        let lb = if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+        scheme.push_byte(lb)
+    }
+    .None
+}
+
+priv fn has_data_image_mime(low: str, mime: str) -> bool {
+    low.starts_with("data:image/$mime;") || low.starts_with("data:image/$mime,")
+}
+
+priv fn is_safe_data_image_url(raw: str) -> bool {
+    let s = raw.trim()
+    let bytes_buf = std.bytes.of_str(s)
+    if has_ctl_bytes(bytes_buf.view_of()) { return false }
+    let low = datastar.ascii_lower(s)
+    has_data_image_mime(low, "svg+xml")
+        || has_data_image_mime(low, "png")
+        || has_data_image_mime(low, "jpeg")
+        || has_data_image_mime(low, "webp")
+        || has_data_image_mime(low, "gif")
+        || has_data_image_mime(low, "avif")
+        || has_data_image_mime(low, "x-icon")
+}
+
 priv fn check_security_attr(
     tag: str,
     lower_name: str,
@@ -422,12 +472,12 @@ priv fn check_security_attr(
         ))
         return
     }
-    if !datastar.html.is_url_attr(lower_name) {
+    if !is_url_attr(lower_name) {
         return
     }
     let decoded = decode_attr_entities_ascii(a.value)
     let val = decoded.trim().clone()
-    let .Some(sc) = datastar.html.extract_url_scheme(val) else { return }
+    let .Some(sc) = extract_url_scheme(val) else { return }
     if sc == "javascript" || sc == "vbscript" {
         findings.push(Finding.new_targeted(
             "UNSAFE_URL_ATTR",
@@ -436,11 +486,11 @@ priv fn check_security_attr(
             a.col,
             lower_name,
             "unsafe '$sc:' URL scheme in '$lower_name' on <$tag>",
-            "Validate URLs with datastar.html.SafeUrl.parse or SafeUrl.local",
+            "Validate URLs (for example with web.safe.SafeUrl.parse or SafeUrl.local)",
         ))
     } else if sc == "data" {
         let is_img_ok = ((tag == "img" && lower_name == "src") || (tag == "link" && lower_name == "href"))
-            && datastar.html.is_safe_data_image_url(val)
+            && is_safe_data_image_url(val)
         if !is_img_ok {
             findings.push(Finding.new_targeted(
                 "UNSAFE_URL_ATTR",
@@ -701,10 +751,7 @@ priv fn scan_html(html: str, cfg: LintConfig, run_rules: bool) -> (Vec<Finding>,
                     // Check unknown / typo / pro attributes
                     if is_pro_attr(base) {
                         let sev = if cfg.strict_pro { Severity.Error } else { Severity.Warning }
-                        let fix = match datastar.compat.shim_hint(base) {
-                            .Some(h) => "Pro-only attribute; use ${h} (free attributes, see datastar.lint.code_help(\"PRO_ATTR\"))"
-                            .None => "Pro-only attribute; replace with free Datastar attributes (see datastar.lint.code_help(\"PRO_ATTR\"))"
-                        }
+                        let fix = "Requires Datastar Pro (https://data-star.dev/pro), or replace with standard data-init/data-effect attributes (see optional datastar.sugar helpers)"
                         findings.push(Finding.new(
                             "PRO_ATTR",
                             sev,
@@ -714,10 +761,7 @@ priv fn scan_html(html: str, cfg: LintConfig, run_rules: bool) -> (Vec<Finding>,
                             fix,
                         ))
                     } else if find_pro_action(a.value) is .Some(act) {
-                        let fix = match datastar.compat.pro_action_hint(act) {
-                            .Some(h) => "Pro-only action '@$act'; use ${h} (see datastar.lint.code_help(\"PRO_ATTR\"))"
-                            .None => "Pro-only action '@$act'; replace with a plain JS expression"
-                        }
+                        let fix = "Action '@$act' requires Datastar Pro (https://data-star.dev/pro), or replace with a plain JS expression (see optional datastar.sugar helpers)"
                         findings.push(Finding.new(
                             "PRO_ATTR",
                             if cfg.strict_pro { Severity.Error } else { Severity.Warning },

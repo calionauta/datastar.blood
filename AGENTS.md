@@ -1,14 +1,16 @@
 # Agent Instructions
 
-This is a zero-dependency, pure-Blood package (`deps: []`, `caps: []`) implementing the Datastar v1 SDK and `datastar.lint`.
+This is a zero-dependency, pure-Blood (`deps: []`, `caps: []`) workspace implementing the minimal Datastar v1 SDK (`datastar`), optional test-time linter (`pkg/lint`, `datastar.lint`), and optional ADR sugar extensions (`pkg/sugar`, `datastar.sugar`).
 
 ## Workflow & Checks
 
 - Run `blood guide` for syntax/laws, `blood guide std` for typed stdlib signatures, and `blood guide list` for all topics.
-- Run `blood check`, `blood test`, and `bandage --fail-on warn` after edits (both `blood` commands auto-sync disk). Also run `blood bench` after touching `src/sse.blood`, `src/attrs.blood`, `src/signals.blood`, `src/bundle.blood`, or `src/lint_html.blood`.
-- Run `blood lint` on edited files and resolve warnings and applicable advice; keep touched functions within `bandage` complexity limits (`bandage complexity`). Never silence real findings with `blood-lint.json` allow lists or unjustified `bandage-ignore-next-line` comments.
-- Preserve `deps: []` and `caps: []` in the root `package.blood` — framework integrations must go through pure types such as `SseEvent` rather than adding HTTP dependencies. The workspace has no members; the Blood-to-Blood state transport lives in the companion package `live.blood`.
-- Never ship or reference Datastar Pro code; Pro conveniences live in `src/compat.blood` as free-attribute shims, and `datastar.lint.PRO_ATTR` points to them.
+- Run `blood check`, `blood test`, `blood lint`, and `bandage --fail-on warn` after edits (both `blood` commands auto-sync disk). Also run `blood bench` (on a copy without `unloaded:` in `package.blood`) after touching `src/sse.blood`, `src/attrs.blood`, `src/signals.blood`, `src/sugar.blood`, or `src/bundle.blood`.
+- Resolve `blood lint` warnings and applicable advice; keep functions within `bandage` complexity limits (`bandage complexity`, `max = 25`). Never silence real findings with `blood-lint.json` allow lists or unjustified `bandage-ignore-next-line` comments.
+- Preserve `deps: []` and `caps: []` in every workspace `package.blood` — framework integrations must go through pure `std.text.Builder` writers or `SseEvent` values rather than adding HTTP dependencies.
+- Keep `src/bench.blood` in `unloaded` so dependents do not compile benchmark code.
+- Never ship or reference Datastar Pro code. `pkg/sugar` holds small opt-in helpers emitting standard core `data-init`/`data-effect`/Web API patterns; docs should keep a respectful tone and note [Datastar Pro](https://data-star.dev/pro) for first-class reactive attributes.
+- Frontend-agnostic web primitives live in companion repo [`calionauta/web.blood`](https://github.com/calionauta/web.blood); Blood-to-Blood Wasm live state lives in [`calionauta/live.blood`](https://github.com/calionauta/live.blood).
 
 ## Language Convention
 
@@ -16,6 +18,8 @@ This is a zero-dependency, pure-Blood package (`deps: []`, `caps: []`) implement
 
 ## Where Docs Live
 
-- `README.md` = setup, usage, API surface, and SDK parity (only existing doc page)
+- `README.md` — core SDK setup, quickstart, 3-layer SSE API, benchmarks, ADR parity, and links to optional packages / companion repos.
+- `pkg/lint/README.md` — `datastar.lint` setup (`test_deps`), rules, suppression policy, and agent help output.
+- `pkg/sugar/README.md` — `datastar.sugar` setup, helpers table, and Datastar Pro note.
 
-Use the repo's exact filename and only pages that exist. Update the page that already owns the fact; create a new page only when no existing page can own it.
+Update the page that already owns the fact; create a new page only when no existing page can own it.

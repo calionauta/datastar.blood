@@ -45,11 +45,11 @@ pub fn code_help(code: str) -> str {
         "UNKNOWN_ATTR_TYPO" =>
             "UNKNOWN_ATTR_TYPO: a data-* attribute is one edit away from a core Datastar attribute. Datastar ignores unknown attributes silently, so rename it to the suggested core attribute."
         "KEY_NOT_ALLOWED" =>
-            "KEY_NOT_ALLOWED: this core attribute does not take a :key argument. Drop the key or use the attribute whose key is meaningful (data-class/slot, data-style:prop, data-on:event)."
+            "KEY_NOT_ALLOWED: this core attribute does not take a :key argument. Drop the key or use the attribute whose key is meaningful (data-class:cls, data-style:prop, data-on:event)."
         "INVALID_MODIFIER" =>
             "INVALID_MODIFIER: a __modifier on a data-on:* attribute is not supported. Use a listed modifier (__once, __passive, __capture, __prevent, __stop, __outside, __window, __document, __delay.Nms, __debounce.Nms, __throttle.Nms)."
         "PRO_ATTR" =>
-            "PRO_ATTR: the markup uses a Datastar Pro attribute or @action (paid bundle, not shipped here). Free fix: use the datastar.compat shim, which emits core attributes plus plain JS and works with the MIT datastar.js bundle. Shim map: data-persist -> datastar.compat.persist_signal(sig, key); data-query-string -> datastar.compat.query_string_signal(sig, param); data-replace-url -> datastar.compat.replace_url(expr); data-scroll-into-view -> datastar.compat.scroll_into_view(); data-match-media -> datastar.compat.match_media_signal(sig, query); data-view-transition -> datastar.compat.view_transition(name); data-on-raf -> datastar.compat.on_raf(expr); data-on-resize -> datastar.compat.on_resize(expr); data-animate -> datastar.compat.animate_style(prop, expr, ms); data-custom-validity -> datastar.compat.custom_validity(expr); @clipboard -> datastar.compat.clipboard(expr); @fit -> datastar.compat.fit(expr, in_min, in_max, out_min, out_max); @intl -> datastar.compat.intl_number(expr, locale, options) or intl_datetime."
+            "PRO_ATTR: the markup uses a Datastar Pro attribute or @action, which requires the Datastar Pro bundle (https://data-star.dev/pro). Either install Datastar Pro or replace it with standard data-init/data-effect attributes and plain JS expressions (see optional datastar.sugar helpers)."
         "FOREIGN_ATTR" =>
             "FOREIGN_ATTR: an Alpine.js/htmx-style attribute (x-data, hx-*) is present. Datastar does not process it; port it to a data-* attribute or remove it."
         "INLINE_JS_HANDLER" =>
@@ -57,11 +57,11 @@ pub fn code_help(code: str) -> str {
         "ON_INIT_NO_EVENT" =>
             "ON_INIT_NO_EVENT: data-on:init is not a DOM event and never fires. Use data-init=\"expr\" for mount-time work."
         "ON_LOAD_NO_EVENT" =>
-            "ON_LOAD_NO_EVENT: the load event fires on window, not on an element. Use data-on:load__window=\"expr\" (datastar.attr_on_window(.Load, expr))."
+            "ON_LOAD_NO_EVENT: the load event fires on window, not on an element. Use data-on:load__window=\"expr\"."
         "ON_DOM_CONTENT_LOADED_NO_EVENT" =>
-            "ON_DOM_CONTENT_LOADED_NO_EVENT: DOMContentLoaded fires on document. Use data-on:DOMContentLoaded__document=\"expr\" (datastar.attr_on_document(.DomContentLoaded, expr))."
+            "ON_DOM_CONTENT_LOADED_NO_EVENT: DOMContentLoaded fires on document. Use data-on:DOMContentLoaded__document=\"expr\"."
         "ON_RESIZE_NO_EVENT" =>
-            "ON_RESIZE_NO_EVENT: resize does not fire on elements. Use data-on:resize__window=\"expr\" for window resize, or datastar.compat.on_resize(expr) for an element ResizeObserver."
+            "ON_RESIZE_NO_EVENT: resize does not fire on elements. Use data-on:resize__window=\"expr\" for window resize, or a ResizeObserver inside data-init for element resize."
         "ON_HASHCHANGE_NO_EVENT" =>
             "ON_HASHCHANGE_NO_EVENT: hashchange fires on window. Use data-on:hashchange__window=\"expr\"."
         "PATCH_ELEMENTS_NO_ID" =>
@@ -71,15 +71,15 @@ pub fn code_help(code: str) -> str {
         "PATCH_SELECTOR_EMPTY" =>
             "PATCH_SELECTOR_EMPTY: an empty selector was passed. Build selectors with datastar.Selector.parse/by_id so blanks fail early with a clear error."
         "PATCH_SIGNALS_NOT_OBJECT" =>
-            "PATCH_SIGNALS_NOT_OBJECT: datastar-patch-signals requires a JSON object (or RFC 7386 merge patch object). Wrap the payload in {...} or use datastar.patch_signals_typed."
+            "PATCH_SIGNALS_NOT_OBJECT: datastar-patch-signals requires a JSON object (or RFC 7386 merge patch object). Wrap the payload in {...} or use datastar.write_patch_signals_typed / patch_signals_typed_event."
         "EXECUTE_SCRIPT_EMPTY" =>
             "EXECUTE_SCRIPT_EMPTY: execute_script was called with an empty body. Send a non-empty statement or drop the event."
         "BIND_NO_NAME" =>
-            "BIND_NO_NAME: data-bind has no signal name. Write data-bind=\"signalName\" or use datastar.attr_bind(SignalName.parse(\"name\")?)."
+            "BIND_NO_NAME: data-bind has no signal name. Write data-bind=\"signalName\" (optionally validated with datastar.SignalName.parse)."
         "BIND_NON_FORM" =>
             "BIND_NON_FORM: data-bind only reads/writes value/checked on form controls (input, select, textarea). Bind state on the control itself, not on a wrapping div."
         "FORM_SUBMIT_MISSING" =>
-            "FORM_SUBMIT_MISSING: the form has no data-on:submit handler, so it does a full-page POST. Add data-on:submit__prevent=\"@post('/path')\" or datastar.attr_on_submit(...)."
+            "FORM_SUBMIT_MISSING: the form has no data-on:submit handler, so it does a full-page POST. Add data-on:submit__prevent=\"@post('/path')\"."
         "INDICATOR_AFTER_INIT" =>
             "INDICATOR_AFTER_INIT: data-indicator appears after data-init on the same element, so the init expression cannot see the indicator. Put data-indicator before data-init (attributes evaluate in DOM order)."
         "CROSSREF_ORPHAN_SELECTOR" =>
@@ -97,7 +97,7 @@ pub fn code_help(code: str) -> str {
         "ALLOW_REDUNDANT_CORE" =>
             "ALLOW_REDUNDANT_CORE: LintConfig.allowed_data_attrs lists a built-in core Datastar attribute (such as data-nonce). Remove it so config stays minimal and accurate."
         "UNSAFE_URL_ATTR" =>
-            "UNSAFE_URL_ATTR: a URL attribute (href, src, action, formaction, poster, cite, xlink:href) uses a dangerous scheme (javascript:, vbscript:, or non-image data:). Use a SafeUrl (datastar.html.SafeUrl.parse/local) or limit data: strictly to image/* on <img>/<link>."
+            "UNSAFE_URL_ATTR: a URL attribute (href, src, action, formaction, poster, cite, xlink:href) uses a dangerous scheme (javascript:, vbscript:, or non-image data:). Validate URLs with web.safe.SafeUrl.parse/local or restrict data: strictly to image/* on <img>/<link>."
         "UNSAFE_SRCDOC" =>
             "UNSAFE_SRCDOC: srcdoc embeds raw HTML inside a frame and bypasses normal escaping. Remove srcdoc and serve escaped or isolated content from a dedicated route."
         "ORPHAN_HTML_TARGET" =>

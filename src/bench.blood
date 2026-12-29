@@ -1,17 +1,53 @@
 namespace datastar.bench
 
-// Micro-benchmarks for the request-path hot spots: JS bundle serving, SSE writer,
-// signals JSON validation, attribute building, and the HTML linter.
+// Micro-benchmarks for the request-path hot spots: JS bundle serving, precomputed ETag,
+// direct Builder writes (single & 100-item loop), text-only SseWriter, structured SseEvent,
+// execute_script, remove_signals, signals JSON validation, query_param, and esc_html.
 
 const SAMPLE_SIGNALS_JSON: str = "{\"count\":42,\"label\":\"iniciar sessao\",\"active\":true,\"tags\":[\"a\",\"b\",\"c\"],\"nested\":{\"n0\":0,\"n1\":1,\"n2\":2,\"n3\":3,\"n4\":4,\"n5\":5,\"n6\":6,\"n7\":7,\"n8\":8,\"n9\":9},\"items\":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20]}"
 
-const SAMPLE_HTML: str = "<div id=\"app\" data-signals=\"{count:0}\" data-on:click=\"@get('/api/items')\"><form data-on:submit__prevent=\"@post('/save')\"><input type=\"text\" data-bind=\"name\"><button type=\"submit\">Save</button></form><span data-text=\"$$count\"></span><span data-show=\"$$count > 0\" data-class:active=\"$$count > 10\"></span></div>"
+const SAMPLE_QUERY: str = "?foo=bar&baz=qux&lang=pt-BR&datastar=%7B%22count%22%3A42%2C%22name%22%3A%22blood%22%2C%22active%22%3Atrue%7D&tail=1"
 
 pub fn bench_datastar_js(mut b: std.perf.Bencher) -> u64 {
     let acc: u64 = 0
     while b.step() {
         let js = datastar.datastar_js()
         acc = acc.wrapping_add(std.text.len(js))
+    }
+    acc
+}
+
+pub fn bench_datastar_js_etag(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    while b.step() {
+        acc = acc.wrapping_add(std.text.len(datastar.DATASTAR_JS_ETAG))
+    }
+    acc
+}
+
+pub fn bench_write_patch_elements(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    let opts = datastar.PatchElementsOptions {}
+    while b.step() {
+        let buf = std.text.Builder.new()
+        datastar.write_patch_elements(mut buf, "<div id=\"a\">hello</div>", opts)
+        let out = buf.finish()
+        acc = acc.wrapping_add(std.text.len(out))
+    }
+    acc
+}
+
+pub fn bench_write_patch_elements_loop100(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    let opts = datastar.PatchElementsOptions {}
+    while b.step() {
+        let buf = std.text.Builder.new()
+        for i in 0..100 {
+            datastar.write_patch_elements(mut buf, "<li id=\"row\">item</li>", opts)
+            acc = acc.wrapping_add(i)
+        }
+        let out = buf.finish()
+        acc = acc.wrapping_add(std.text.len(out))
     }
     acc
 }
@@ -32,6 +68,30 @@ pub fn bench_patch_elements_sse_event(mut b: std.perf.Bencher) -> u64 {
     while b.step() {
         let ev = datastar.patch_elements_sse_event("<div id=\"a\">hello</div>", datastar.PatchElementsOptions {})
         acc = acc.wrapping_add(std.text.len(ev.data))
+    }
+    acc
+}
+
+pub fn bench_execute_script(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    let opts = datastar.ExecuteScriptOptions {}
+    while b.step() {
+        let buf = std.text.Builder.new()
+        datastar.write_execute_script(mut buf, "console.log('ready');\nconst x = '</script>';", opts)
+        let out = buf.finish()
+        acc = acc.wrapping_add(std.text.len(out))
+    }
+    acc
+}
+
+pub fn bench_remove_signals(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    let opts = datastar.SseEventOptions {}
+    while b.step() {
+        let buf = std.text.Builder.new()
+        datastar.write_remove_signals(mut buf, ["one", "two.alpha", "three.beta.gamma"], opts)
+        let out = buf.finish()
+        acc = acc.wrapping_add(std.text.len(out))
     }
     acc
 }
@@ -58,21 +118,11 @@ pub fn bench_read_signals_json(mut b: std.perf.Bencher) -> u64 {
     acc
 }
 
-pub fn bench_attr_text(mut b: std.perf.Bencher) -> u64 {
+pub fn bench_query_param(mut b: std.perf.Bencher) -> u64 {
     let acc: u64 = 0
     while b.step() {
-        let a = datastar.attr_text("$$count + 1")
-        acc = acc.wrapping_add(std.text.len(a))
-    }
-    acc
-}
-
-pub fn bench_lint_html(mut b: std.perf.Bencher) -> u64 {
-    let acc: u64 = 0
-    let cfg = datastar.lint.LintConfig {}
-    while b.step() {
-        let fs = datastar.lint.lint_html(SAMPLE_HTML, cfg.clone())
-        acc = acc.wrapping_add(fs.len())
+        let raw = datastar.query_param(SAMPLE_QUERY, "datastar") ?? ""
+        acc = acc.wrapping_add(std.text.len(raw))
     }
     acc
 }
@@ -80,28 +130,8 @@ pub fn bench_lint_html(mut b: std.perf.Bencher) -> u64 {
 pub fn bench_esc_html(mut b: std.perf.Bencher) -> u64 {
     let acc: u64 = 0
     while b.step() {
-        let s = datastar.html.esc_html("Normal narrative label without markup")
+        let s = datastar.esc_html("Normal narrative label without markup")
         acc = acc.wrapping_add(std.text.len(s))
     }
     acc
 }
-
-pub fn bench_is_safe_url(mut b: std.perf.Bencher) -> u64 {
-    let acc: u64 = 0
-    while b.step() {
-        if datastar.html.is_safe_url("https://desdobra.calionauta.com/vault?tab=people") {
-            acc = acc.wrapping_add(1)
-        }
-    }
-    acc
-}
-
-pub fn bench_blake3_short_str(mut b: std.perf.Bencher) -> u64 {
-    let acc: u64 = 0
-    while b.step() {
-        let h = datastar.assets.blake3_short_str(SAMPLE_HTML)
-        acc = acc.wrapping_add(std.text.len(h))
-    }
-    acc
-}
-

@@ -1,0 +1,11 @@
+Package {
+    name: "datastar.sugar"
+    version: "0.10.0"
+    caps: []
+    deps: [
+        Dep { name: "datastar", caps: [] }
+    ]
+    test_deps: [
+        Dep { name: "datastar.lint", caps: [] }
+    ]
+}

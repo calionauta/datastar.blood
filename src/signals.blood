@@ -2,34 +2,47 @@ namespace datastar
 
 priv fn hex_val(b: u8) -> Option<u8> {
     if b >= '0' && b <= '9' { .Some(b - '0') }
-    else if b >= 'a' && b <= 'f' { .Some(b - 'a' + 10) }
-    else if b >= 'A' && b <= 'F' { .Some(b - 'A' + 10) }
+    else if b >= 'a' && b <= 'f' { .Some(b - 'a' + 10u8) }
+    else if b >= 'A' && b <= 'F' { .Some(b - 'A' + 10u8) }
     else { .None }
+}
+
+priv fn has_pct_or_plus(bytes: [u8], start: u64, end: u64) -> bool {
+    let i = start
+    while i < end {
+        let b = bytes[i]
+        if b == '%' || b == '+' { return true }
+        i += 1
+    }
+    false
+}
+
+priv fn slice_eq_bytes(a: [u8], start: u64, end: u64, target: [u8]) -> bool {
+    let len = end - start
+    if len != target.len() { return false }
+    let i: u64 = 0
+    while i < len {
+        if a[start + i] != target[i] { return false }
+        i += 1
+    }
+    true
 }
 
 /// Decode a URL-encoded query component (`%XX` and `+` -> space).
 pub fn url_decode(s: str) -> str {
     let raw = std.bytes.of_str(s)
     let probe = raw.view_of()
-    let mut_i: u64 = 0
-    let mut_plain = true
-    while mut_i < probe.len() {
-        let b = probe[mut_i]
-        if b == '%' || b == '+' { mut_plain = false; break }
-        mut_i += 1
-    }
-    if mut_plain { return s.clone() }
-    let bytes = raw.view_of()
-    let n = bytes.len()
+    if !has_pct_or_plus(probe, 0u64, probe.len()) { return s.clone() }
+    let n = probe.len()
     let out = std.bytes.Bytes.new()
     let i: u64 = 0
     while i < n {
-        let b = bytes[i]
+        let b = probe[i]
         if b == '+' {
             out.push_byte(' ')
             i += 1
         } else if b == '%' && i + 2 < n {
-            match (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+            match (hex_val(probe[i + 1]), hex_val(probe[i + 2])) {
                 (.Some(hi), .Some(lo)) => {
                     out.push_byte((hi << 4) | lo)
                     i += 3
@@ -47,19 +60,43 @@ pub fn url_decode(s: str) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
-/// Look up and URL-decode a single query parameter from a raw query string (no leading `?`).
+priv fn find_byte(bytes: [u8], target: u8, start: u64, end: u64) -> Option<u64> {
+    let i = start
+    while i < end {
+        if bytes[i] == target { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+priv fn key_matches(bytes: [u8], start: u64, eq: u64, key_bytes: [u8], key: str) -> bool {
+    if !has_pct_or_plus(bytes, start, eq) {
+        return slice_eq_bytes(bytes, start, eq, key_bytes)
+    }
+    let decoded_key = url_decode(std.text.from_utf8_lossy(bytes[start..eq]))
+    decoded_key == key
+}
+
+/// Look up and URL-decode a single query parameter from a raw query string.
+/// Linear byte scan: zero allocations for non-matching unencoded keys.
 pub fn query_param(query: str, key: str) -> Option<str> {
-    let q = if query.starts_with("?") { query[1..query.len()].clone() } else { query.clone() }
-    if q.is_empty() { return .None }
-    for part in q.split("&") {
-        if part.is_empty() { continue }
-        let eq: Option<u64> = try part.find("=")
-        if eq is .Some(idx) {
-            let k = url_decode(part[0..idx].clone())
-            if k == key {
-                return .Some(url_decode(part[idx + 1..part.len()].clone()))
+    let q_raw = std.bytes.of_str(query)
+    let qb = q_raw.view_of()
+    let n = qb.len()
+    let i: u64 = if n > 0 && qb[0] == '?' { 1u64 } else { 0u64 }
+    if i >= n { return .None }
+    let k_raw = std.bytes.of_str(key)
+    let kb = k_raw.view_of()
+    while i < n {
+        let seg_end = find_byte(qb, '&', i, n) ?? n
+        if seg_end > i {
+            if find_byte(qb, '=', i, seg_end) is .Some(eq) {
+                if key_matches(qb, i, eq, kb, key) {
+                    return .Some(url_decode(std.text.from_utf8_lossy(qb[(eq + 1)..seg_end])))
+                }
             }
         }
+        i = seg_end + 1
     }
     .None
 }
@@ -73,7 +110,7 @@ pub fn is_datastar_request_header(header_val: Option<str>) -> bool {
 }
 
 priv fn trailing_ws_only(src: [u8], from: u64) -> bool {
-    let i: u64 = from
+    let i = from
     while i < src.len() {
         let b = src[i]
         if b != ' ' && b != '\t' && b != '\n' && b != '\r' { return false }
@@ -153,4 +190,14 @@ pub fn read_signals<T: std.Json>(method: str, query: str, body: str) -> T fails 
     } catch {
         _ => fail DatastarError.invalid_json("failed to decode Datastar signals into target type")
     }
+}
+
+/// Emit `data-signals="<escaped JSON>"` seeded from any `@derive(std.Json)` value.
+pub fn signals_from<T: std.Json>(value: T) -> str {
+    "data-signals=\"${esc_attr_val(std.json.encode<T>(value))}\""
+}
+
+/// Emit `data-signals__ifmissing="<escaped JSON>"` seeded from any `@derive(std.Json)` value.
+pub fn signals_if_missing_from<T: std.Json>(value: T) -> str {
+    "data-signals__ifmissing=\"${esc_attr_val(std.json.encode<T>(value))}\""
 }

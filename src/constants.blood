@@ -20,6 +20,7 @@ pub const CONNECTION_KEEP_ALIVE: str = "keep-alive"
 pub const X_ACCEL_BUFFERING_NO: str = "no"
 
 /// Datastar v1 SSE event types.
+@derive(Copy, Eq)
 pub enum EventType {
     PatchElements,
     PatchSignals,
@@ -33,6 +34,7 @@ pub fn EventType.as_str(e: EventType) -> str {
 }
 
 /// How elements are patched into the DOM (`datastar-patch-elements`).
+@derive(Copy, Eq)
 pub enum ElementPatchMode {
     Outer,
     Inner,
@@ -71,7 +73,7 @@ pub fn ascii_lower(s: str) -> str {
     if !has_upper { return s.clone() }
     let out = std.bytes.Bytes.new()
     for b in raw.view_of() {
-        if b >= 'A' && b <= 'Z' { out.push_byte(b + 32) } else { out.push_byte(b) }
+        if b >= 'A' && b <= 'Z' { out.push_byte(b + 32u8) } else { out.push_byte(b) }
     }
     std.text.from_utf8_lossy(out.view_of())
 }
@@ -90,7 +92,7 @@ pub fn ascii_upper(s: str) -> str {
     if !has_lower { return s.clone() }
     let out = std.bytes.Bytes.new()
     for b in raw.view_of() {
-        if b >= 'a' && b <= 'z' { out.push_byte(b - 32) } else { out.push_byte(b) }
+        if b >= 'a' && b <= 'z' { out.push_byte(b - 32u8) } else { out.push_byte(b) }
     }
     std.text.from_utf8_lossy(out.view_of())
 }
@@ -110,6 +112,7 @@ pub fn ElementPatchMode.from_str(s: str) -> Option<ElementPatchMode> {
 }
 
 /// DOM namespace for `datastar-patch-elements` (HTML is default and omitted on the wire).
+@derive(Copy, Eq)
 pub enum Namespace {
     Html,
     Svg,

@@ -7,7 +7,27 @@ struct SampleSignals {
     active: bool,
 }
 
-test "bundle integrity and constants" {
+@derive(std.Json, datastar.Signals)
+struct SignalProbe {
+    count: i64,
+    label: str,
+}
+
+priv fn hex_prefix_test(digest: [u8], take_bytes: u64) -> str {
+    let out = std.text.Builder.new()
+    let i: u64 = 0
+    while i < take_bytes {
+        let b = digest[i]
+        let hi = b >> 4
+        let lo = b & 0x0fu8
+        out.push_byte(if hi < 10u8 { '0' + hi } else { 'a' + (hi - 10u8) })
+        out.push_byte(if lo < 10u8 { '0' + lo } else { 'a' + (lo - 10u8) })
+        i += 1
+    }
+    out.finish()
+}
+
+test "bundle integrity, precomputed BLAKE3 constants, and enums" {
     let js = datastar.datastar_js()
     assert js.len() == 35673
     assert js.contains("datastar-patch-elements")
@@ -15,6 +35,12 @@ test "bundle integrity and constants" {
     assert js.contains("Datastar-Request")
     assert datastar.DATASTAR_VERSION == "1.0.5"
     assert datastar.DEFAULT_RETRY_DURATION_MS == 1000
+
+    let raw_js = std.bytes.of_str(datastar.DATASTAR_JS)
+    let digest = std.hash.blake3(raw_js.view_of())
+    assert datastar.DATASTAR_JS_HASH == hex_prefix_test(digest, 6u64)
+    assert datastar.DATASTAR_JS_ETAG == "\"${hex_prefix_test(digest, 8u64)}\""
+
     assert datastar.ElementPatchMode.from_str("INNER") is .Some(.Inner)
     assert datastar.ElementPatchMode.from_str("bogus") is .None
     assert datastar.Namespace.from_str("SVG") is .Some(.Svg)
@@ -44,9 +70,12 @@ test "adr golden: patchElements cases" {
     })
     assert e3 == "event: datastar-patch-elements\nid: event1\nretry: 2000\ndata: selector div\ndata: mode append\ndata: useViewTransition true\ndata: elements <div>Merge</div>\n\n"
 
-    // 4. patchElementsWithMultilineElements
+    // 4. patchElementsWithMultilineElements (including CRLF)
     let e4 = datastar.patch_elements_event("<div>\n  <span>Merge</span>\n</div>", datastar.PatchElementsOptions {})
     assert e4 == "event: datastar-patch-elements\ndata: elements <div>\ndata: elements   <span>Merge</span>\ndata: elements </div>\n\n"
+
+    let e4_crlf = datastar.patch_elements_event("<div>\r\n  <span>ok</span>\r\n</div>", datastar.PatchElementsOptions {})
+    assert e4_crlf == "event: datastar-patch-elements\ndata: elements <div>\ndata: elements   <span>ok</span>\ndata: elements </div>\n\n"
 
     // Extra ADR v1 options: viewTransitionSelector & SVG/MathML namespaces
     let e5 = datastar.patch_elements_event("<circle id=\"c1\" cx=\"10\" r=\"5\"/>", datastar.PatchElementsOptions {
@@ -57,6 +86,7 @@ test "adr golden: patchElements cases" {
         ns: .Svg,
     })
     assert e5 == "event: datastar-patch-elements\ndata: selector #vis\ndata: mode append\ndata: useViewTransition true\ndata: viewTransitionSelector #main\ndata: namespace svg\ndata: elements <circle id=\"c1\" cx=\"10\" r=\"5\"/>\n\n"
+
     // viewTransitionSelector must be omitted when use_view_transition is false
     let e6 = datastar.patch_elements_event("<div id=\"x\"></div>", datastar.PatchElementsOptions {
         use_view_transition: false,
@@ -84,6 +114,9 @@ test "adr golden: removeElements cases" {
         use_view_transition: true,
     })
     assert r3 == "event: datastar-patch-elements\nid: event1\nretry: 2000\ndata: selector #target\ndata: mode remove\ndata: useViewTransition true\n\n"
+
+    let sel = datastar.Selector.by_id("target")?
+    assert datastar.try_remove_elements_event(sel, datastar.SseEventOptions {}) == r1
 }
 
 test "adr golden: patchSignals and removeSignals cases" {
@@ -116,18 +149,21 @@ test "adr golden: patchSignals and removeSignals cases" {
     w6.remove_signals(["one"], datastar.SseEventOptions {})
     assert w6.finish() == "event: datastar-patch-signals\ndata: signals {\"one\":null}\n\n"
 
-    // 14. removeSignalsWithAllOptions (nested dot path)
-    let w7 = datastar.SseWriter.new()
-    w7.remove_signals(["one", "two.alpha"], datastar.SseEventOptions {
+    // 14. removeSignalsWithAllOptions (nested dot path + empty key ignored + JSON escaping)
+    let r_ev = datastar.remove_signals_event(["", "one", "two.alpha"], datastar.SseEventOptions {
         event_id: "event1",
         retry_duration_ms: 2000,
     })
-    assert w7.finish() == "event: datastar-patch-signals\nid: event1\nretry: 2000\ndata: signals {\"one\":null,\"two\":{\"alpha\":null}}\n\n"
+    assert r_ev == "event: datastar-patch-signals\nid: event1\nretry: 2000\ndata: signals {\"one\":null,\"two\":{\"alpha\":null}}\n\n"
+
+    let r_deep = datastar.remove_signals_event(["a.b\"c.d"], datastar.SseEventOptions {})
+    assert r_deep == "event: datastar-patch-signals\ndata: signals {\"a\":{\"b\\\"c\":{\"d\":null}}}\n\n"
 
     // Typed signal patching via std.Json
-    let w8 = datastar.SseWriter.new()
-    w8.patch_signals_typed(SampleSignals { count: 7, name: "blood", active: true }, datastar.PatchSignalsOptions {})
-    let out8 = w8.finish()
+    let out8 = datastar.patch_signals_typed_event(
+        SampleSignals { count: 7, name: "blood", active: true },
+        datastar.PatchSignalsOptions {},
+    )
     assert out8.contains("\"count\":7")
     assert out8.contains("\"name\":\"blood\"")
     assert out8.contains("\"active\":true")
@@ -151,9 +187,12 @@ test "adr golden: executeScript and sendTwoEvents cases" {
     })
     assert x3 == "event: datastar-patch-elements\nid: event1\nretry: 2000\ndata: selector body\ndata: mode append\ndata: elements <script type=\"text/javascript\" blocking=\"false\">console.log('hello');</script>\n\n"
 
-    // 18. executeScriptWithMultilineScript
+    // 18. executeScriptWithMultilineScript (including CRLF and </script> escaping)
     let x4 = datastar.execute_script_event("if (true) {\n  console.log('hello');\n}", datastar.ExecuteScriptOptions {})
     assert x4 == "event: datastar-patch-elements\ndata: selector body\ndata: mode append\ndata: elements <script data-effect=\"el.remove()\">if (true) {\ndata: elements   console.log('hello');\ndata: elements }</script>\n\n"
+
+    let x4_crlf = datastar.execute_script_event("const s = '</script>';\r\nconsole.log(s);", datastar.ExecuteScriptOptions {})
+    assert x4_crlf == "event: datastar-patch-elements\ndata: selector body\ndata: mode append\ndata: elements <script data-effect=\"el.remove()\">const s = '<\\/script>';\ndata: elements console.log(s);</script>\n\n"
 
     // 19. sendTwoEvents
     let w = datastar.SseWriter.new()
@@ -162,7 +201,7 @@ test "adr golden: executeScript and sendTwoEvents cases" {
     assert w.finish() == "event: datastar-patch-elements\ndata: elements <div>Merge</div>\n\nevent: datastar-patch-elements\ndata: elements <div>Merge 2</div>\n\n"
 }
 
-test "adr golden: readSignals GET, DELETE, POST, typed decode, and errors" {
+test "adr golden: readSignals and query_param edge cases" {
     // 20. readSignalsFromBody (POST)
     let p_json = datastar.read_signals_json("POST", "", "{\"count\":3,\"name\":\"neo\",\"active\":true}")?
     assert p_json == "{\"count\":3,\"name\":\"neo\",\"active\":true}"
@@ -181,449 +220,207 @@ test "adr golden: readSignals GET, DELETE, POST, typed decode, and errors" {
     let d_sig = datastar.read_signals_json("delete", "?datastar=%7B%22ok%22%3Atrue%7D", "")?
     assert d_sig == "{\"ok\":true}"
 
+    // Linear-scan query_param edge cases
+    assert datastar.query_param("", "a") is .None
+    assert datastar.query_param("?flag&x=hello+world&y=1", "x") is .Some("hello world")
+    assert datastar.query_param("a=1&data%73tar=%7B%22k%22%3A2%7D&z=3", "datastar") is .Some("{\"k\":2}")
+    assert datastar.query_param("a=1&b=2", "missing") is .None
+    assert datastar.query_param("onlykey", "onlykey") is .None
+    assert datastar.query_param("a=1&&empty=&b=val", "empty") is .Some("")
+
     // Error handling: empty & malformed JSON fail per ADR
     let miss_res: Option<str> = try datastar.read_signals_json("GET", "", "")
     assert miss_res is .None
     let bad_res: Option<str> = try datastar.read_signals_json("POST", "", "{not valid json")
     assert bad_res is .None
 
-    // Header check
+    // Header check (case-insensitive)
     assert datastar.is_datastar_request_header(.Some("true"))
+    assert datastar.is_datastar_request_header(.Some("TRUE"))
+    assert datastar.is_datastar_request_header(.Some(" True "))
     assert !datastar.is_datastar_request_header(.Some("false"))
     assert !datastar.is_datastar_request_header(.None)
 }
 
-test "sugar helpers: headers, redirect, replace_url, console, custom event, actions, csp" {
-    let sh = datastar.sse_headers()
-    assert sh.len() == 4
-    let jh = datastar.script_headers()
-    assert jh.len() == 3
-
-    let w = datastar.SseWriter.new()
-    w.redirect("/next")
-    w.replace_url("/updated?a=1")
-    w.console_log("hi")
-    w.console_error("oops")
-    w.dispatch_custom_event("db-toast", "{\"ok\":true}", datastar.DispatchCustomEventOptions { selector: "#app" })
-    let out = w.finish()
+test "layer 1 direct Builder writers and 100-item plain HTML loop" {
+    let buf = std.text.Builder.new()
+    let rows = std.text.Builder.new()
+    rows.push_str("<ul id=\"items\">")
+    for i in 0..100 {
+        rows.push_str("<li>")
+        rows.push_str(datastar.esc_html("item #"))
+        rows.push_u64(i)
+        rows.push_str("</li>")
+    }
+    rows.push_str("</ul>")
+    datastar.write_patch_elements_outer(mut buf, rows.finish())
+    datastar.write_patch_elements_inner(mut buf, "#slot", "<span>ok</span>")
+    datastar.write_remove_element_by_id(mut buf, "stale")
+    datastar.write_patch_signals_if_missing(mut buf, "{\"ready\":true}")
+    datastar.write_patch_signals_typed(mut buf, SampleSignals { count: 4, name: "loop", active: true }, datastar.PatchSignalsOptions {})
+    datastar.write_remove_signals(mut buf, ["tmp.old"], datastar.SseEventOptions {})
+    datastar.write_retry_ms(mut buf, 500)
+    datastar.write_redirect(mut buf, "/next")
+    datastar.write_redirect_local(mut buf, "/vault?ok=1")
+    datastar.write_redirect_local(mut buf, "//evil.com/phish")
+    datastar.write_replace_url(mut buf, "/updated?a=1")
+    datastar.write_console_log(mut buf, "hi")
+    datastar.write_console_error(mut buf, "oops")
+    datastar.write_dispatch_custom_event(mut buf, "db-toast", "{\"ok\":true}", datastar.DispatchCustomEventOptions { selector: "#app" })
+    let out = buf.finish()
+    assert out.contains("<li>item #0</li>")
+    assert out.contains("<li>item #99</li>")
+    assert out.contains("data: selector #slot\ndata: mode inner")
+    assert out.contains("data: selector #stale\ndata: mode remove")
+    assert out.contains("data: onlyIfMissing true")
+    assert out.contains("\"tmp\":{\"old\":null}")
+    assert out.contains("retry: 500\n\n")
     assert out.contains("window.location = '/next'")
+    assert out.contains("window.location.assign('/vault?ok=1')")
+    assert out.contains("window.location.assign('/')")
+    assert !out.contains("evil.com")
     assert out.contains("history.replaceState({}, '', '/updated?a=1')")
     assert out.contains("console.log('hi')")
     assert out.contains("console.error('oops')")
     assert out.contains("new CustomEvent('db-toast'")
     assert out.contains("querySelectorAll('#app')")
 
+    let b2 = std.text.Builder.new()
+    datastar.write_try_redirect_local(mut b2, "/room?code=abc")?
+    let bad_redir: Option<()> = try { datastar.write_try_redirect_local(mut b2, "//evil.com")? }
+    assert bad_redir is .None
+}
+
+test "layer 2 structured SseEvent and push helpers with injection guards" {
+    let evs: Vec<datastar.SseEvent> = []
+    datastar.push_patch_elements_sse_event(
+        mut evs,
+        "<div id=\"card\">A\nB</div>",
+        datastar.PatchElementsOptions {
+            selector: "#slot\nmode remove",
+            mode: .Inner,
+            event_id: "ev-1\r\ninjected",
+            retry_duration_ms: 2500,
+        },
+    )
+    datastar.push_patch_signals_sse_event(mut evs, "{\"ok\":true}", datastar.PatchSignalsOptions { only_if_missing: true })
+    datastar.push_execute_script_sse_event(mut evs, "const x = '</script><img src=x>';", datastar.ExecuteScriptOptions {})
+    datastar.push_remove_elements_sse_event(mut evs, "#old", datastar.SseEventOptions {})
+    datastar.push_remove_signals_sse_event(mut evs, ["a.b"], datastar.SseEventOptions {})
+    datastar.push_patch_signals_typed_sse_event(mut evs, SampleSignals { count: 2, name: "ev", active: false }, datastar.PatchSignalsOptions {})
+
+    assert evs.len() == 6
+    assert evs[0].event == "datastar-patch-elements"
+    assert evs[0].id == "ev-1injected"
+    assert evs[0].retry_ms == 2500
+    assert evs[0].data == "selector #slot mode remove\nmode inner\nelements <div id=\"card\">A\nelements B</div>"
+    assert evs[1].event == "datastar-patch-signals"
+    assert evs[1].id == ""
+    assert evs[1].retry_ms == 0
+    assert evs[1].data == "onlyIfMissing true\nsignals {\"ok\":true}"
+    assert evs[2].data.contains("<\\/script>")
+    assert !evs[2].data.contains("'</script>")
+    assert evs[3].data == "selector #old\nmode remove"
+    assert evs[4].data == "signals {\"a\":{\"b\":null}}"
+    assert evs[5].data.contains("\"name\":\"ev\"")
+
+    // Try variants
+    let evs_try: Vec<datastar.SseEvent> = []
+    datastar.push_try_patch_elements_sse_event(mut evs_try, "<div id=\"ok\">1</div>", datastar.PatchElementsOptions {})?
+    datastar.push_try_patch_signals_sse_event(mut evs_try, "{\"n\":1}", datastar.PatchSignalsOptions {})?
+    datastar.push_try_execute_script_sse_event(mut evs_try, "void 0", datastar.ExecuteScriptOptions {})?
+    assert evs_try.len() == 3
+
+    let sel = datastar.Selector.by_id("gone")?
+    assert datastar.try_remove_elements_sse_event(sel, datastar.SseEventOptions {}).data == "selector #gone\nmode remove"
+}
+
+test "fail-fast validators across all three layers" {
+    // Missing root ID (child ID must not false-positive)
+    let child_only: Option<str> = try { datastar.try_patch_elements_event("<div><span id=\"inner\">hi</span></div>", datastar.PatchElementsOptions {})? }
+    assert child_only is .None
+    let bad_remove: Option<str> = try { datastar.try_patch_elements_event("<div>x</div>", datastar.PatchElementsOptions { mode: .Remove, selector: "#a" })? }
+    assert bad_remove is .None
+    let bad_empty: Option<str> = try { datastar.try_patch_elements_event("  ", datastar.PatchElementsOptions { mode: .Inner, selector: "#a" })? }
+    assert bad_empty is .None
+    let bad_vt_remove: Option<str> = try { datastar.try_patch_elements_event("", datastar.PatchElementsOptions { mode: .Remove, selector: "#a", use_view_transition: true })? }
+    assert bad_vt_remove is .None
+    let bad_vt_sel: Option<datastar.SseEvent> = try { datastar.try_patch_elements_sse_event("<div id=\"a\">x</div>", datastar.PatchElementsOptions { view_transition_selector: "#main" })? }
+    assert bad_vt_sel is .None
+
+    // Signals validation
+    let bad_sig_null: Option<str> = try { datastar.try_patch_signals_event("null", datastar.PatchSignalsOptions {})? }
+    assert bad_sig_null is .None
+    let bad_sig_arr: Option<datastar.SseEvent> = try { datastar.try_patch_signals_sse_event("[1,2]", datastar.PatchSignalsOptions {})? }
+    assert bad_sig_arr is .None
+    let bad_sig_json: Option<str> = try { datastar.try_patch_signals_event("{bad", datastar.PatchSignalsOptions {})? }
+    assert bad_sig_json is .None
+
+    // ExecuteScript validation + attr escaping
+    let bad_attr: Option<str> = try { datastar.try_execute_script_event("x()", datastar.ExecuteScriptOptions { attributes: [("data-x y", "1")] })? }
+    assert bad_attr is .None
+    let bad_dup: Option<datastar.SseEvent> = try { datastar.try_execute_script_sse_event("x()", datastar.ExecuteScriptOptions { auto_remove: true, attributes: [("data-effect", "foo")] })? }
+    assert bad_dup is .None
+    let bad_empty_js: Option<str> = try { datastar.try_execute_script_event("   ", datastar.ExecuteScriptOptions {})? }
+    assert bad_empty_js is .None
+    let w5 = datastar.SseWriter.new()
+    w5.execute_script("x()", datastar.ExecuteScriptOptions { attributes: [("data-x", "a\"b")] })
+    assert w5.finish().contains("data-x=\"a&quot;b\"")
+
+    // JSON helpers
+    assert datastar.is_valid_json("{\"a\":1}\n  ")
+    assert !datastar.is_valid_json("{\"a\":1} trailing")
+    assert datastar.is_json_object("{\"a\":1}")
+    assert !datastar.is_json_object("[1,2]")
+    assert !datastar.is_json_object("null")
+
+    // Action helpers, headers, CSP nonce, esc_html
+    assert datastar.sse_headers().len() == 4
+    assert datastar.sse_headers_no_transform().len() == 4
+    let jh = datastar.script_headers()
+    assert jh.len() == 3
+    assert jh[2].1 == datastar.DATASTAR_JS_ETAG
     assert datastar.get_sse("/a") == "@get('/a')"
     assert datastar.post_sse("/b") == "@post('/b')"
     assert datastar.put_sse("/c") == "@put('/c')"
     assert datastar.patch_sse("/d") == "@patch('/d')"
     assert datastar.delete_sse("/e") == "@delete('/e')"
     assert datastar.csp_nonce_attr("abc123") == "data-nonce=\"abc123\""
-    assert datastar.sse_headers_no_transform().len() == 4
-}
-
-test "v0.3: structured SseEvent, into_events, script escaping, and injection guards" {
-    let w = datastar.SseWriter.new()
-    w.patch_elements("<div id=\"card\">A\nB</div>", datastar.PatchElementsOptions {
-        selector: "#slot\nmode remove",
-        mode: .Inner,
-        event_id: "ev-1\r\ninjected",
-        retry_duration_ms: 2500,
-    })
-    w.patch_signals("{\"ok\":true}", datastar.PatchSignalsOptions { only_if_missing: true })
-    w.execute_script("const x = '</script><img src=x>';", datastar.ExecuteScriptOptions {})
-
-    let evs_copy = w.events()
-    assert evs_copy.len() == 3
-    let evs = w.into_events()
-    assert evs.len() == 3
-
-    // Event 0: sanitized selector & event_id, multiline data preserved with \n
-    assert evs[0].event == "datastar-patch-elements"
-    assert evs[0].id == "ev-1injected"
-    assert evs[0].retry_ms == 2500
-    assert evs[0].data == "selector #slot mode remove\nmode inner\nelements <div id=\"card\">A\nelements B</div>"
-
-    // Event 1: patch signals
-    assert evs[1].event == "datastar-patch-signals"
-    assert evs[1].id == ""
-    assert evs[1].retry_ms == 0
-    assert evs[1].data == "onlyIfMissing true\nsignals {\"ok\":true}"
-
-    // Event 2: </ escaped to <\/ inside script body
-    assert evs[2].event == "datastar-patch-elements"
-    assert evs[2].data.contains("<\\/script>")
-    assert !evs[2].data.contains("'</script>")
-
-    // Standalone *_sse_event helpers
-    let se = datastar.patch_signals_sse_event("{\"n\":1}", datastar.PatchSignalsOptions {})
-    assert se.event == "datastar-patch-signals"
-    assert se.data == "signals {\"n\":1}"
-    let re = datastar.remove_elements_sse_event("#old", datastar.SseEventOptions {})
-    assert re.data == "selector #old\nmode remove"
-    let xe = datastar.execute_script_sse_event("let a = '</script>';", datastar.ExecuteScriptOptions {})
-    assert xe.data.contains("<\\/script>")
-
-    // Case-insensitive Datastar-Request header
-    assert datastar.is_datastar_request_header(.Some("TRUE"))
-    assert datastar.is_datastar_request_header(.Some(" True "))
-}
-
-test "v0.3: local redirect safety validation" {
-    assert datastar.is_local_path("/")
-    assert datastar.is_local_path("/vault?tab=people")
-    assert !datastar.is_local_path("")
-    assert !datastar.is_local_path("//evil.com")
-    assert !datastar.is_local_path("/\\evil.com")
-    assert !datastar.is_local_path("https://evil.com")
-    assert !datastar.is_local_path("/ok\nbad")
-    assert !datastar.is_local_path("/with space")
-
-    let w = datastar.SseWriter.new()
-    w.redirect_local("/vault?ok=1")
-    w.redirect_local("//evil.com/phish")
-    let out = w.finish()
-    assert out.contains("window.location.assign('/vault?ok=1')")
-    assert out.contains("window.location.assign('/')")
-    assert !out.contains("evil.com")
-
-    let w2 = datastar.SseWriter.new()
-    w2.try_redirect_local("/room?code=abc")?
-    let bad: Option<()> = try { w2.try_redirect_local("//evil.com")? }
-    assert bad is .None
-}
-
-test "compat free-attribute shims cover every Pro convenience" {
-    let count = datastar.SignalName.parse("count")?
-    let page = datastar.SignalName.parse("page")?
-
-    let p = datastar.compat.persist_signal(count, "counter")?
-    assert p.contains("localStorage.getItem('counter')")
-    assert p.contains("localStorage.setItem('counter', JSON.stringify($$count))")
-    assert datastar.compat.persist(count)?.contains("localStorage.getItem('count')")
-    let qs = datastar.compat.query_string_signal(count, "page")?
-    assert qs.contains("URLSearchParams(location.search).get('page')")
-    assert qs.contains("u.searchParams.set('page', String($$count))")
-    assert datastar.compat.replace_url(page.ref_expr())?.contains("history.replaceState({}, '', String($$page))")
-    assert datastar.compat.replace_url_once("/room")? == "data-init=\"window.history.replaceState({}, '', '/room')\""
-    assert datastar.compat.scroll_into_view() == "data-init=\"el.scrollIntoView()\""
-    assert datastar.compat.scroll_into_view_smooth().contains("behavior: 'smooth'")
-    assert datastar.compat.match_media_signal(count, "(min-width: 48rem)")?.contains("window.matchMedia('(min-width: 48rem)')")
-    assert datastar.compat.view_transition("hero card!")? == "style=\"view-transition-name: herocard\""
-    let bad_vt: Option<str> = try { datastar.compat.view_transition("")? }
-    assert bad_vt is .None
-    assert datastar.compat.on_raf("$$count++")?.contains("requestAnimationFrame(tick)")
-    assert datastar.compat.on_resize("$$count = el.clientWidth")?.contains("new ResizeObserver")
-    assert datastar.compat.animate_style("opacity", "$$count", 250)?.contains("'opacity 250ms ease'")
-    assert datastar.compat.custom_validity("$$msg")?.contains("el.setCustomValidity(String($$msg))")
-    assert datastar.compat.clipboard("$$text")? == "navigator.clipboard.writeText(String($$text))"
-    assert datastar.compat.fit("$$count", 0, 10, 0, 100)?.contains("Math.min(1, Math.max(0, (v - a) / (b - a)))")
-    assert datastar.compat.intl_number("$$count", "pt-BR", "{\"style\":\"percent\"}")?.contains("new Intl.NumberFormat('pt-BR', {\"style\":\"percent\"})")
-    assert datastar.compat.intl_number("$$count", "", "")?.contains("new Intl.NumberFormat(undefined, {})")
-    assert datastar.compat.intl_datetime("$$when", "", "")?.contains("new Intl.DateTimeFormat(undefined, {})")
-
-    assert datastar.compat.shim_hint("persist") is .Some(_)
-    assert datastar.compat.shim_hint("not-a-pro-attr") is .None
-    assert datastar.compat.pro_action_hint("clipboard") is .Some(_)
-    assert datastar.compat.pro_attr_base("persist_signal") == "persist"
-}
-
-test "html typed signals and element builder" {
-    let s = datastar.html.Signals.new()
-    let count = s.sig("count", "0")?
-    let name = s.sig("name", "\"\"")?
-    let dup: Option<datastar.html.Sig> = try { s.sig("count", "9")? }
-    assert dup is .None
-    assert datastar.html.Sig.name(count) == "count"
-    assert count.expr() == "$$count"
-    assert count.text_attr() == "data-text=\"$$count\""
-    assert count.show_attr() == "data-show=\"$$count\""
-    assert count.bind_attr() == "data-bind=\"count\""
-    assert count.indicator_attr() == "data-indicator=\"count\""
-    assert count.set("1 + 1")? == "$$count = 1 + 1"
-    assert s.attr() == datastar.attr_signals("{\"count\":0,\"name\":\"\"}")
-    // undeclared signal names cannot exist: parse fails on invalid identifiers
-    let bad: Option<datastar.html.Sig> = try { datastar.html.Sig.parse("1bad")? }
-    assert bad is .None
-
-    let seeded = datastar.html.signals_from(SampleSignals { count: 2, name: "a", active: true })
-    assert seeded.contains("&quot;count&quot;:2")
-
-    let d = datastar.html.el("div")?
-    d.attr(s.attr())?
-    d.attr(count.text_attr())?
-    d.attr(datastar.attr_on_click(name.set("'b'")?))?
-    d.text("a < b & c")
-    let btn = datastar.html.el("button")?
-    btn.text("+")
-    btn.attr(count.bind_attr())?
-    d.child(btn)
-    let inp = datastar.html.el("input")?
-    inp.attr(name.bind_attr())?
-    d.child(inp)
-    let html = d.render()
-    assert html == "<div data-signals=\"{&quot;count&quot;:0,&quot;name&quot;:&quot;&quot;}\" data-text=\"$$count\" data-on:click=\"$$name = 'b'\">a &lt; b &amp; c<button data-bind=\"count\">+</button><input data-bind=\"name\"></div>"
-
-    let bad_tag: Option<datastar.html.El> = try { datastar.html.el("DIV")? }
-    assert bad_tag is .None
-    let empty_tag: Option<datastar.html.El> = try { datastar.html.el("")? }
-    assert empty_tag is .None
-}
-
-test "fail-fast validators reject malformed input" {
-    // patch_elements: remove ignores elements, empty payloads are silent no-ops
-    let w1 = datastar.SseWriter.new()
-    let bad_remove: Option<()> = try { w1.try_patch_elements("<div>x</div>", datastar.PatchElementsOptions { mode: .Remove, selector: "#a" })? }
-    assert bad_remove is .None
-    let w2 = datastar.SseWriter.new()
-    let bad_empty: Option<()> = try { w2.try_patch_elements("  ", datastar.PatchElementsOptions { mode: .Inner, selector: "#a" })? }
-    assert bad_empty is .None
-    let w3 = datastar.SseWriter.new()
-    let bad_vt_remove: Option<()> = try { w3.try_patch_elements("", datastar.PatchElementsOptions { mode: .Remove, selector: "#a", use_view_transition: true })? }
-    assert bad_vt_remove is .None
-
-    // execute_script: invalid attribute names fail, values are escaped
-    let w4 = datastar.SseWriter.new()
-    let bad_attr: Option<()> = try { w4.try_execute_script("x()", datastar.ExecuteScriptOptions { attributes: [("data-x y", "1")] })? }
-    assert bad_attr is .None
-    let w5 = datastar.SseWriter.new()
-    w5.execute_script("x()", datastar.ExecuteScriptOptions { attributes: [("data-x", "a\"b")] })
-    assert w5.finish().contains("data-x=\"a&quot;b\"")
-
-    // El.attr: malformed attribute strings fail instead of emitting broken HTML
-    let d = datastar.html.el("div")?
-    let bad_a: Option<()> = try { d.attr("data-text=$$x")? }
-    assert bad_a is .None
-    let bad_b: Option<()> = try { d.attr("")? }
-    assert bad_b is .None
-    let bad_c: Option<()> = try { d.attr("data-x=\"a\"b\"")? }
-    assert bad_c is .None
-    d.attr("hidden")?
-
-    // Signals.sig: default must be valid JSON
-    let s = datastar.html.Signals.new()
-    let bad_def: Option<datastar.html.Sig> = try { s.sig("count", "{count:0}")? }
-    assert bad_def is .None
-
-    // compat helpers reject empty expressions and impossible ranges
-    let e1: Option<str> = try { datastar.compat.clipboard("")? }
-    assert e1 is .None
-    let e2: Option<str> = try { datastar.compat.on_raf("  ")? }
-    assert e2 is .None
-    let e3: Option<str> = try { datastar.compat.fit("$$x", 5, 5, 0, 1)? }
-    assert e3 is .None
-    let e4: Option<str> = try { datastar.compat.animate_style("opacity", "$$x", 0)? }
-    assert e4 is .None
-
-    // JSON validation keeps trailing whitespace valid and rejects garbage / non-objects
-    assert datastar.is_valid_json("{\"a\":1}\n  ")
-    assert !datastar.is_valid_json("{\"a\":1} trailing")
-    assert datastar.is_json_object("{\"a\":1}")
-    assert !datastar.is_json_object("[1,2]")
-    assert !datastar.is_json_object("null")
-}
-
-test "compat and html output stays lint-clean under strict_pro" {
-    let s = datastar.html.Signals.new()
-    let count = s.sig("count", "0")?
-    let name = s.sig("name", "\"\"")?
-    let page = s.sig("page", "\"/\"")?
-    let cn = datastar.SignalName.parse("count")?
-    let _nm = datastar.SignalName.parse("name")?
-
-    let d = datastar.html.el("div")?
-    d.attr(s.attr())?
-    d.attr(count.text_attr())?
-    let inp = datastar.html.el("input")?
-    inp.attr(name.bind_attr())?
-    inp.attr("type=\"text\"")?
-    d.attr(datastar.compat.persist_signal(cn, "counter")?)?
-    d.attr(datastar.compat.query_string_signal(cn, "count")?)?
-    d.attr(datastar.compat.replace_url(page.expr())?)?
-    d.attr(datastar.compat.replace_url_once("/home")?)?
-    d.attr(datastar.compat.scroll_into_view())?
-    d.attr(datastar.compat.scroll_into_view_smooth())?
-    d.attr(datastar.compat.match_media_signal(cn, "(min-width: 48rem)")?)?
-    d.attr(datastar.compat.view_transition("hero")?)?
-    d.attr(datastar.compat.on_raf(count.expr())?)?
-    d.attr(datastar.compat.on_resize(count.expr())?)?
-    d.attr(datastar.compat.animate_style("opacity", count.expr(), 250)?)?
-    d.attr(datastar.compat.custom_validity(count.expr())?)?
-    d.attr(datastar.compat.persist(cn)?)?
-    let btn = datastar.html.el("button")?
-    let pc = datastar.compat.clipboard(count.expr())?
-    let fv = datastar.compat.fit(count.expr(), 0, 10, 0, 100)?
-    btn.attr(datastar.attr_on_click("${pc}; ${fv}"))?
-    btn.text("+")
-    d.child(btn)
-    d.child(inp)
-    let html = d.render()
-
-    let cfg = datastar.lint.LintConfig { strict_pro: true, ..datastar.lint.LintConfig {} }
-    let fs = datastar.lint.lint_html(html, cfg)
-    assert fs.is_empty()
-}
-
-@derive(std.Json, datastar.Signals)
-struct SignalProbe {
-    count: i64,
-    label: str,
-}
-
-test "derive datastar.Signals gives compile-checked per-field handles" {
-    let c = SignalProbe { count: 0, label: "" }
-    let refs = SignalProbe.Signals.of(c)
-    let s = datastar.html.Signals.new()
-    let count = s.add(refs.count, "0")?
-    let label = s.add(refs.label, "\"\"")?
-    assert count.expr() == "$$count"
-    assert count.text_attr() == "data-text=\"$$count\""
-    assert label.bind_attr() == "data-bind=\"label\""
-    let d = datastar.html.el("div")?
-    d.attr(s.attr())?
-    d.attr(count.text_attr())?
-    assert d.render().contains("data-text=\"$$count\"")
-    let dup: Option<datastar.html.Sig> = try { s.add(refs.count, "0")? }
-    assert dup is .None
-}
-
-test "root-only id check strict csp nonce and text-only SseWriter" {
-    let w = datastar.SseWriter.new_text()
-    let child_only_id: Option<()> = try { w.try_patch_elements("<div><span id=\"inner\">hi</span></div>", datastar.PatchElementsOptions {})? }
-    assert child_only_id is .None
-    w.try_patch_elements("<div id=\"root\"><span>hi</span></div>", datastar.PatchElementsOptions {})?
-    assert w.events().is_empty()
-    assert w.finish().contains("id=\"root\"")
-
     let blank_nonce: Option<str> = try { datastar.try_csp_nonce_attr("   ")? }
     assert blank_nonce is .None
     assert datastar.try_csp_nonce_attr("n\"1")? == "data-nonce=\"n&quot;1\""
+    assert datastar.esc_html("plain") == "plain"
+    assert datastar.esc_html("<a \"x\" 'é'>&") == "&lt;a &quot;x&quot; &#39;é&#39;&gt;&amp;"
 }
 
-test "safe html esc_html script json SafeUrl Secret and El builders" {
-    // Clean fast-path + escaping including single quote and UTF-8 preservation
-    assert datastar.html.esc_html("plain text") == "plain text"
-    assert datastar.html.esc_html("<a href=\"x\">'é' & ok</a>") == "&lt;a href=&quot;x&quot;&gt;&#39;é&#39; &amp; ok&lt;/a&gt;"
-    let sjson = datastar.html.escape_script_json("{\"a\":\"</script>&\u{2028}\u{2029}\"}")
-    assert sjson.contains("\\u003C/script\\u003E\\u0026\\u2028\\u2029")
-    assert !sjson.contains("</script>")
+test "derive datastar.Signals emits SignalName handles and signals_from helpers" {
+    let probe = SignalProbe { count: 2, label: "ok" }
+    let refs = SignalProbe.Signals.of(probe)
+    assert refs.count.as_str() == "count"
+    assert refs.count.ref_expr() == "$$count"
+    assert refs.label.as_str() == "label"
+    assert refs.label.ref_expr() == "$$label"
 
-    // SafeUrl accepts safe destinations and blocks dangerous schemes/spoofing
-    assert datastar.html.is_safe_url("")
-    assert datastar.html.is_safe_url("/vault?tab=people")
-    assert datastar.html.is_safe_url("./local.html")
-    assert datastar.html.is_safe_url("../up")
-    assert datastar.html.is_safe_url("#section")
-    assert datastar.html.is_safe_url("https://desdobra.calionauta.com/")
-    assert datastar.html.is_safe_url("mailto:hi@example.com")
-    assert datastar.html.is_safe_url("tel:+5511999990000")
-    assert !datastar.html.is_safe_url("javascript:alert(1)")
-    assert !datastar.html.is_safe_url("JaVa\tScRiPt:alert(1)")
-    assert !datastar.html.is_safe_url("vbscript:msgbox(1)")
-    assert !datastar.html.is_safe_url("data:text/html,<script>alert(1)</script>")
-    assert !datastar.html.is_safe_url("//evil.com/phish")
-    assert !datastar.html.is_safe_url("/\\evil.com/phish")
-    assert !datastar.html.is_safe_url("\\\\evil.com/phish")
-    assert !datastar.html.is_safe_url("\\/evil.com/phish")
-    assert !datastar.html.is_safe_url("/bad\nurl")
-    assert datastar.html.is_safe_data_image_url("data:image/png;base64,AA==")
-    assert !datastar.html.is_safe_data_image_url("data:image/png-evil,abc")
-
-    let bad_url: Option<datastar.html.SafeUrl> = try { datastar.html.SafeUrl.parse("javascript:void(0)")? }
-    assert bad_url is .None
-    let bad_local: Option<datastar.html.SafeUrl> = try { datastar.html.SafeUrl.local("https://external.example")? }
-    assert bad_local is .None
-    assert datastar.html.SafeUrl.or_fallback("javascript:x", "/safe").as_str() == "/safe"
-    assert datastar.html.SafeUrl.or_fallback("javascript:x", "data:text/html,x").as_str() == "#"
-
-    // SafeHtml and Secret<T>
-    let joined = datastar.html.SafeHtml.join([
-        datastar.html.SafeHtml.raw_trusted("<b>"),
-        datastar.html.SafeHtml.escaped("<x>"),
-        datastar.html.SafeHtml.raw_trusted("</b>"),
-    ])
-    assert joined.as_str() == "<b>&lt;x&gt;</b>"
-    let sec = datastar.html.Secret.new("sk-test-secret")
-    assert sec.expose() == "sk-test-secret"
-    assert sec.into_inner() == "sk-test-secret"
-
-    // El safe builders reject on*, srcdoc, and unsafe URLs
-    let link = datastar.html.el("a")?
-    link.id(datastar.ElementId.parse("go")?)
-    link.class("btn btn-sm")
-    link.href(datastar.html.SafeUrl.parse("/settings")?)
-    let bad_ev: Option<()> = try { link.kv("onclick", "alert(1)")? }
-    assert bad_ev is .None
-    let bad_sd: Option<()> = try { link.kv("srcdoc", "<p>x</p>")? }
-    assert bad_sd is .None
-    let bad_href: Option<()> = try { link.kv("href", "javascript:alert(1)")? }
-    assert bad_href is .None
-    link.safe(datastar.html.SafeHtml.escaped("Go & back"))
-    let rendered = link.render()
-    assert rendered == "<a id=\"go\" class=\"btn btn-sm\" href=\"/settings\">Go &amp; back</a>"
+    let ds = datastar.signals_from(probe)
+    assert ds.contains("data-signals=\"")
+    assert ds.contains("&quot;count&quot;:2")
+    let ds_im = datastar.signals_if_missing_from(probe)
+    assert ds_im.contains("data-signals__ifmissing=\"")
 }
 
-test "tier 0 native html helpers produce valid attributes" {
-    let mid = datastar.ElementId.parse("sessionsModal")?
-    assert datastar.html.popover_attr(.Auto) == "popover=\"auto\""
-    assert datastar.html.popover_target_attrs(mid.clone(), .Toggle) == "popovertarget=\"sessionsModal\" popovertargetaction=\"toggle\""
-    assert datastar.html.command_attrs(mid.clone(), .ShowModal) == "commandfor=\"sessionsModal\" command=\"show-modal\""
-    assert datastar.html.command_attrs(mid, .Close) == "commandfor=\"sessionsModal\" command=\"close\""
-    assert datastar.html.dialog_closedby_attr(.Any) == "closedby=\"any\""
-    assert datastar.html.details_group_attr("backstage-advanced")? == "name=\"backstage-advanced\""
-    let bad_grp: Option<str> = try { datastar.html.details_group_attr("bad group!")? }
-    assert bad_grp is .None
-
-    let btn = datastar.html.el("button")?
-    btn.attr(datastar.html.command_attrs(datastar.ElementId.parse("m")?, .ShowModal))?
-    assert btn.render() == "<button commandfor=\"m\" command=\"show-modal\"></button>"
+test "error formatting and SignalName/ElementId/Selector validation" {
+    let eid = datastar.ElementId.parse("feed")?
+    assert eid.as_str() == "feed"
+    assert eid.to_selector().as_str() == "#feed"
+    let bad_id: Option<datastar.ElementId> = try { datastar.ElementId.parse("#feed")? }
+    assert bad_id is .None
+    let bad_sel: Option<datastar.Selector> = try { datastar.Selector.parse("   ")? }
+    assert bad_sel is .None
+    let bad_sig: Option<datastar.SignalName> = try { datastar.SignalName.parse("1bad")? }
+    assert bad_sig is .None
+    let ok_sig = datastar.SignalName.parse("user.profile_name")?
+    assert ok_sig.ref_expr() == "$$user.profile_name"
+    let msg = datastar.DatastarError.empty_selector("blank").format()
+    assert msg.starts_with("[ERROR] PATCH_SELECTOR_EMPTY:")
+    assert msg.contains("| fix:")
 }
-
-test "blake3 asset manifest fingerprinting resolution etag and html rewrite" {
-    let m = datastar.assets.AssetManifest.new()
-    let fp_css = m.register_str("/assets/styles.css", "body{color:#fff}")
-    let fp_font = m.register_str("/assets/fonts/fraunces-latin.woff2", "font-bytes")
-    assert fp_css.starts_with("/assets/styles.") && fp_css.ends_with(".css")
-    assert fp_font.starts_with("/assets/fonts/fraunces-latin.") && fp_font.ends_with(".woff2")
-    assert m.url("/assets/styles.css") == fp_css
-    assert m.url("/assets/missing.css") == "/assets/missing.css"
-
-    // Versioned names that are not 12-char lower hex must not be misread as hashes
-    assert datastar.assets.parse_fingerprinted_path("/assets/lib.v1.0.5.js") is .None
-    assert datastar.assets.parse_fingerprinted_path("/assets/styles.0123456789AB.css") is .None
-    assert datastar.assets.parse_fingerprinted_path("/assets/../styles.0123456789ab.css") is .None
-
-    // Valid fingerprinted URL resolves immutable; tampered hash returns None (404); canonical is non-immutable
-    let .Some(res_fp) = m.resolve(fp_css.clone()) else { assert false; return }
-    assert res_fp.is_immutable
-    assert res_fp.logical_path == "/assets/styles.css"
-    assert m.resolve("/assets/styles.000000000000.css") is .None
-    let .Some(res_canon) = m.resolve("/assets/styles.css") else { assert false; return }
-    assert !res_canon.is_immutable
-    assert res_canon.etag == res_fp.etag
-
-    // ETag matching: exact, quoted/unquoted, weak W/, comma list, and wildcard
-    assert datastar.assets.matches_etag(.Some(res_fp.etag.clone()), res_fp.etag)
-    assert datastar.assets.matches_etag(.Some("W/${res_fp.etag}"), res_fp.etag)
-    assert datastar.assets.matches_etag(.Some("\"other\", ${res_fp.etag}"), res_fp.etag)
-    assert datastar.assets.matches_etag(.Some("*"), res_fp.etag)
-    assert !datastar.assets.matches_etag(.Some("\"different\""), res_fp.etag)
-    assert !datastar.assets.matches_etag(.None, res_fp.etag)
-
-    // HTML rewrite replaces exact href/src matches only
-    let html = "<link rel=\"stylesheet\" href=\"/assets/styles.css\"><a href=\"/assets/styles.css.bak\">x</a><script src=\"/assets/styles.css\"></script>"
-    let rw = m.rewrite_html_refs(html)
-    assert rw.contains("href=\"$fp_css\"")
-    assert rw.contains("src=\"$fp_css\"")
-    assert rw.contains("href=\"/assets/styles.css.bak\"")
-    // CSS url() rewrite handles single-quoted, double-quoted, and unquoted refs without touching unrelated paths
-    let css = "@font-face{src:url('/assets/fonts/fraunces-latin.woff2')}.a{background:url(\"/assets/styles.css\")}.b{background:url(/assets/styles.css)}.c{background:url('/assets/other.png')}"
-    let css_rw = m.rewrite_css_urls(css)
-    assert css_rw.contains("url('$fp_font')")
-    assert css_rw.contains("url(\"$fp_css\")")
-    assert css_rw.contains("url($fp_css)")
-    assert css_rw.contains("url('/assets/other.png')")
-    assert datastar.assets.datastar_js_hash().len() == 12
-    assert datastar.assets.datastar_js_etag().starts_with("\"")
-}
-

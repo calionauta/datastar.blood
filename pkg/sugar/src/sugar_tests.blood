@@ -1,0 +1,85 @@
+namespace datastar.sugar.tests
+
+@derive(std.Json, datastar.Signals)
+struct CounterState {
+    count: i64,
+    page: str,
+}
+
+test "sugar helpers emit core attributes and JS expressions" {
+    let refs = CounterState.Signals.of(CounterState { count: 0, page: "/" })
+    let count = refs.count
+    let page = refs.page
+
+    let p = datastar.sugar.persist_signal(count, "counter")?
+    assert p.contains("localStorage.getItem('counter')")
+    assert p.contains("localStorage.setItem('counter', JSON.stringify($$count))")
+    assert datastar.sugar.persist(count)?.contains("localStorage.getItem('count')")
+
+    let qs = datastar.sugar.query_string_signal(count, "page")?
+    assert qs.contains("URLSearchParams(location.search).get('page')")
+    assert qs.contains("u.searchParams.set('page', String($$count))")
+
+    assert datastar.sugar.replace_url(page.ref_expr())?.contains("history.replaceState({}, '', String($$page))")
+    assert datastar.sugar.replace_url_once("/room")? == "data-init=\"window.history.replaceState({}, '', '/room')\""
+    assert datastar.sugar.scroll_into_view() == "data-init=\"el.scrollIntoView()\""
+    assert datastar.sugar.scroll_into_view_smooth().contains("behavior: 'smooth'")
+    assert datastar.sugar.match_media_signal(count, "(min-width: 48rem)")?.contains("window.matchMedia('(min-width: 48rem)')")
+    assert datastar.sugar.view_transition("hero card!")? == "style=\"view-transition-name: herocard\""
+    assert datastar.sugar.on_raf("$$count++")?.contains("requestAnimationFrame(tick)")
+    assert datastar.sugar.on_resize("$$count = el.clientWidth")?.contains("new ResizeObserver")
+    assert datastar.sugar.animate_style("opacity", "$$count", 250)?.contains("'opacity 250ms ease'")
+    assert datastar.sugar.custom_validity("$$msg")?.contains("el.setCustomValidity(String($$msg))")
+    assert datastar.sugar.clipboard("$$text")? == "navigator.clipboard.writeText(String($$text))"
+    assert datastar.sugar.fit("$$count", 0, 10, 0, 100)?.contains("Math.min(1, Math.max(0, (v - a) / (b - a)))")
+    assert datastar.sugar.intl_number("$$count", "pt-BR", "{\"style\":\"percent\"}")?.contains("new Intl.NumberFormat('pt-BR', {\"style\":\"percent\"})")
+    assert datastar.sugar.intl_number("$$count", "", "")?.contains("new Intl.NumberFormat(undefined, {})")
+    assert datastar.sugar.intl_datetime("$$when", "", "")?.contains("new Intl.DateTimeFormat(undefined, {})")
+}
+
+test "sugar helpers fail fast on invalid arguments" {
+    let sig = datastar.SignalName.parse("x")?
+    let e0: Option<str> = try { datastar.sugar.persist_signal(sig, "  ")? }
+    assert e0 is .None
+    let e1: Option<str> = try { datastar.sugar.view_transition("!!!")? }
+    assert e1 is .None
+    let e2: Option<str> = try { datastar.sugar.clipboard("")? }
+    assert e2 is .None
+    let e3: Option<str> = try { datastar.sugar.on_raf("  ")? }
+    assert e3 is .None
+    let e4: Option<str> = try { datastar.sugar.fit("$$x", 5, 5, 0, 1)? }
+    assert e4 is .None
+    let e5: Option<str> = try { datastar.sugar.animate_style("opacity", "$$x", 0)? }
+    assert e5 is .None
+    let e6: Option<str> = try { datastar.sugar.intl_number("$$x", "en", "[1,2]")? }
+    assert e6 is .None
+}
+
+test "plain HTML using all sugar helpers is lint-clean under strict_pro" {
+    let state = CounterState { count: 0, page: "/" }
+    let refs = CounterState.Signals.of(state)
+    let pc = datastar.sugar.clipboard(refs.count.ref_expr())?
+    let fv = datastar.sugar.fit(refs.count.ref_expr(), 0, 10, 0, 100)?
+    let num = datastar.sugar.intl_number(refs.count.ref_expr(), "en-US", "{}")?
+
+    let b = std.text.Builder.new()
+    b.push_str("<div id=\"app\" ${datastar.signals_from(state)} ")
+    b.push_str("${datastar.sugar.persist_signal(refs.count, "counter")?} ")
+    b.push_str("${datastar.sugar.query_string_signal(refs.count, "count")?} ")
+    b.push_str("${datastar.sugar.replace_url(refs.page.ref_expr())?} ")
+    b.push_str("${datastar.sugar.replace_url_once("/home")?} ")
+    b.push_str("${datastar.sugar.scroll_into_view()} ")
+    b.push_str("${datastar.sugar.scroll_into_view_smooth()} ")
+    b.push_str("${datastar.sugar.match_media_signal(refs.count, "(min-width: 48rem)")?} ")
+    b.push_str("${datastar.sugar.view_transition("hero")?} ")
+    b.push_str("${datastar.sugar.on_raf(refs.count.ref_expr())?} ")
+    b.push_str("${datastar.sugar.on_resize(refs.count.ref_expr())?} ")
+    b.push_str("${datastar.sugar.animate_style("opacity", refs.count.ref_expr(), 250)?} ")
+    b.push_str("${datastar.sugar.custom_validity(refs.count.ref_expr())?} ")
+    b.push_str("${datastar.sugar.persist(refs.count)?}>")
+    b.push_str("<button data-on:click=\"${datastar.esc_attr_val(pc)}; ${datastar.esc_attr_val(fv)}; ${datastar.esc_attr_val(num)}\">+</button>")
+    b.push_str("</div>")
+
+    let cfg = datastar.lint.LintConfig { strict_pro: true }
+    datastar.lint.assert_clean(datastar.lint.lint_html(b.finish(), cfg))?
+}

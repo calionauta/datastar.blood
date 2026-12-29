@@ -51,27 +51,7 @@ pub struct SseEvent {
     pub data: str,
 }
 
-/// Framework-agnostic SSE event generator conforming 1:1 to `starfederation/datastar/sdk/ADR.md`.
-pub struct SseWriter {
-    priv buf: std.text.Builder,
-    priv events_buf: Vec<SseEvent>,
-    priv render_text: bool,
-    priv render_events: bool,
-}
-
-pub fn SseWriter.new() -> SseWriter {
-    SseWriter { buf: std.text.Builder.new(), events_buf: [], render_text: true, render_events: true }
-}
-
-/// Text-only writer that skips allocating structured `SseEvent` entries (ideal for `finish()`-only callers).
-pub fn SseWriter.new_text() -> SseWriter {
-    SseWriter { buf: std.text.Builder.new(), events_buf: [], render_text: true, render_events: false }
-}
-
-/// Events-only writer that skips rendering the SSE wire text buffer (ideal for `http.SseHub` / `SseEvent` callers).
-pub fn SseWriter.new_events_only() -> SseWriter {
-    SseWriter { buf: std.text.Builder.new(), events_buf: [], render_text: false, render_events: true }
-}
+// --- Low-level single-pass `std.text.Builder` helpers (zero intermediate Vec/String) ---
 
 priv fn has_ctrl_break(probe: [u8]) -> bool {
     let i: u64 = 0
@@ -83,354 +63,330 @@ priv fn has_ctrl_break(probe: [u8]) -> bool {
     false
 }
 
-priv fn one_line(s: str) -> str {
-    let raw = std.bytes.of_str(s)
-    if !has_ctrl_break(raw.view_of()) { return s.clone() }
-    let out = std.bytes.Bytes.new()
-    for b in raw.view_of() {
-        if b == '\r' || b == '\n' || b == '\0' {
-            out.push_byte(' ')
-        } else {
-            out.push_byte(b)
-        }
-    }
-    std.text.from_utf8_lossy(out.view_of())
-}
-
-priv fn strip_id_ctrl(s: str) -> str {
-    let raw = std.bytes.of_str(s)
-    if !has_ctrl_break(raw.view_of()) { return s.clone() }
-    let out = std.bytes.Bytes.new()
-    for b in raw.view_of() {
-        if b != '\r' && b != '\n' && b != '\0' {
-            out.push_byte(b)
-        }
-    }
-    std.text.from_utf8_lossy(out.view_of())
-}
-
-priv fn strip_cr(line: str) -> str {
-    if line.ends_with("\r") {
-        line[0..line.len() - 1].clone()
-    } else {
-        line.clone()
-    }
-}
-
-priv fn push_prefixed_lines(mut out: Vec<str>, prefix: str, text: str) {
-    let raw = std.bytes.of_str(text)
-    if !has_ctrl_break(raw.view_of()) {
-        out.push("${prefix}${text}")
-        return
-    }
-    let lines = text.split("\n")
-    for raw_line in lines {
-        let clean = strip_cr(raw_line)
-        out.push("${prefix}${clean}")
-    }
-}
-
-priv fn escape_json_str(s: str) -> str {
-    let raw = std.bytes.of_str(s)
-    let bytes = raw.view_of()
-    let b = std.text.Builder.new()
-    b.push_byte('"')
-    let i: u64 = 0
-    let n = bytes.len()
-    while i < n {
-        let c = bytes[i]
-        match c {
-            '"' => b.push_str("\\\"")
-            '\\' => b.push_str("\\\\")
-            '\n' => b.push_str("\\n")
-            '\r' => b.push_str("\\r")
-            '\t' => b.push_str("\\t")
-            ch if ch < 128 => b.push_byte(ch)
-            _ => {
-                let start = i
-                i += 1
-                while i < n && (bytes[i] & 0xc0u8) == 0x80u8 {
-                    i += 1
-                }
-                b.push_utf8_lossy(bytes[start..i])
-                continue
-            }
-        }
-        i += 1
-    }
-    b.push_byte('"')
-    b.finish()
-}
-
-priv fn build_nested_null(parts: Vec<str>, idx: u64) -> str {
-    let key = escape_json_str(parts[idx].clone())
-    if idx + 1 >= parts.len() {
-        "{$key:null}"
-    } else {
-        let inner = build_nested_null(parts, idx + 1)
-        "{$key:$inner}"
-    }
-}
-
-/// Low-level ADR-ordered SSE emitter:
-/// 1. `event: EVENT_TYPE\n`
-/// 2. `id: EVENT_ID\n` (if non-empty)
-/// 3. `retry: RETRY_DURATION\n` (if positive and != default 1000)
-/// 4. `data: LINE\n` for each data line
-/// 5. `\n`
-pub fn SseWriter.send(mut w: SseWriter, event_type: EventType, data_lines: Vec<str>, opts: SseEventOptions) {
-    let ev_name = event_type.as_str()
-    let clean_id = strip_id_ctrl(opts.event_id)
-    let retry_out: i64 = if opts.retry_duration_ms > 0 && opts.retry_duration_ms != DEFAULT_RETRY_DURATION_MS {
-        opts.retry_duration_ms
-    } else {
-        0
-    }
-    if w.render_text {
-        w.buf.push_str("event: $ev_name\n")
-        if !clean_id.is_empty() {
-            w.buf.push_str("id: $clean_id\n")
-        }
-        if retry_out > 0 {
-            w.buf.push_str("retry: $retry_out\n")
-        }
-        for i in 0..data_lines.len() {
-            w.buf.push_str("data: ${data_lines[i]}\n")
-        }
-        w.buf.push_str("\n")
-    }
-    if w.render_events {
-        let data = if data_lines.len() == 1 {
-            data_lines[0].clone()
-        } else {
-            let db = std.text.Builder.new()
-            for i in 0..data_lines.len() {
-                if i > 0 { db.push_byte('\n') }
-                db.push_str(data_lines[i])
-            }
-            db.finish()
-        }
-        w.events_buf.push(SseEvent {
-            event: ev_name.clone(),
-            id: clean_id,
-            retry_ms: retry_out,
-            data: data,
-        })
-    }
-}
-
-priv fn write_event_header(mut w: SseWriter, ev_name: str, clean_id: str, retry_out: i64) {
-    w.buf.push_str("event: $ev_name\n")
-    if !clean_id.is_empty() {
-        w.buf.push_str("id: $clean_id\n")
-    }
-    if retry_out > 0 {
-        w.buf.push_str("retry: $retry_out\n")
-    }
-}
-
 priv fn normalized_retry(ms: i64) -> i64 {
     if ms > 0 && ms != DEFAULT_RETRY_DURATION_MS { ms } else { 0 }
 }
 
-priv fn write_patch_elements_text(
-    mut w: SseWriter,
-    elements: str,
-    opts: PatchElementsOptions,
-    mode_s: str,
-    ns_s: str,
-) {
-    let clean_id = strip_id_ctrl(opts.event_id)
-    let retry_out = normalized_retry(opts.retry_duration_ms)
-    write_event_header(mut w, "datastar-patch-elements", clean_id, retry_out)
-    if !opts.selector.is_empty() {
-        w.buf.push_str("data: selector ${one_line(opts.selector)}\n")
+priv fn has_clean_id_bytes(s: str) -> bool {
+    let raw = std.bytes.of_str(s)
+    for b in raw.view_of() {
+        if b != '\r' && b != '\n' && b != '\0' { return true }
     }
-    if mode_s != "outer" {
-        w.buf.push_str("data: mode $mode_s\n")
-    }
-    if opts.use_view_transition {
-        w.buf.push_str("data: useViewTransition true\n")
-        if !opts.view_transition_selector.is_empty() {
-            w.buf.push_str("data: viewTransitionSelector ${one_line(opts.view_transition_selector)}\n")
-        }
-    }
-    if ns_s != "html" {
-        w.buf.push_str("data: namespace $ns_s\n")
-    }
-    if !elements.is_empty() && !(opts.mode is .Remove) {
-        let raw = std.bytes.of_str(elements)
-        if !has_ctrl_break(raw.view_of()) {
-            w.buf.push_str("data: elements $elements\n")
-        } else {
-            for raw_line in elements.split("\n") {
-                w.buf.push_str("data: elements ${strip_cr(raw_line)}\n")
-            }
-        }
-    }
-    w.buf.push_str("\n")
+    false
 }
 
-/// Emit a `datastar-patch-elements` SSE event with only non-default options.
-pub fn SseWriter.patch_elements(mut w: SseWriter, elements: str, opts: PatchElementsOptions) {
-    let mode_s = opts.mode.as_str()
-    let ns_s = opts.ns.as_str()
-    if !w.render_events && w.render_text {
-        write_patch_elements_text(mut w, elements, opts, mode_s, ns_s)
+priv fn push_sanitized_ctrl(mut buf: std.text.Builder, s: str, replace_space: bool) {
+    let raw = std.bytes.of_str(s)
+    let bytes = raw.view_of()
+    if !has_ctrl_break(bytes) {
+        buf.push_str(s)
         return
     }
-    let lines: Vec<str> = []
-    if !opts.selector.is_empty() {
-        lines.push("selector ${one_line(opts.selector)}")
-    }
-    if mode_s != "outer" {
-        lines.push("mode $mode_s")
-    }
-    if opts.use_view_transition {
-        lines.push("useViewTransition true")
-        if !opts.view_transition_selector.is_empty() {
-            lines.push("viewTransitionSelector ${one_line(opts.view_transition_selector)}")
+    let span: u64 = 0
+    let i: u64 = 0
+    let n = bytes.len()
+    while i < n {
+        let b = bytes[i]
+        if b == '\r' || b == '\n' || b == '\0' {
+            if i > span { buf.push_utf8_lossy(bytes[span..i]) }
+            if replace_space { buf.push_byte(' ') }
+            span = i + 1
         }
+        i += 1
     }
-    if ns_s != "html" {
-        lines.push("namespace $ns_s")
-    }
-    if !elements.is_empty() && !(opts.mode is .Remove) {
-        push_prefixed_lines(mut lines, "elements ", elements)
-    }
-    w.send(.PatchElements, lines, SseEventOptions {
-        event_id: opts.event_id.clone(),
-        retry_duration_ms: opts.retry_duration_ms,
-    })
+    if n > span { buf.push_utf8_lossy(bytes[span..n]) }
 }
 
-/// Morph outer HTML of element(s) matched by their ID.
-pub fn SseWriter.patch_elements_outer(mut w: SseWriter, elements: str) {
-    w.patch_elements(elements, PatchElementsOptions {})
+priv fn push_clean_id(mut buf: std.text.Builder, s: str) {
+    push_sanitized_ctrl(mut buf, s, false)
 }
 
-/// Morph inner HTML of target CSS selector.
-pub fn SseWriter.patch_elements_inner(mut w: SseWriter, selector: str, elements: str) {
-    w.patch_elements(elements, PatchElementsOptions {
-        selector: selector.clone(),
-        mode: .Inner,
-    })
-}
-
-/// Remove element(s) matching the CSS selector from the DOM.
-pub fn SseWriter.remove_elements(mut w: SseWriter, selector: str, opts: SseEventOptions) {
-    w.patch_elements("", PatchElementsOptions {
-        selector: selector.clone(),
-        mode: .Remove,
-        event_id: opts.event_id.clone(),
-        retry_duration_ms: opts.retry_duration_ms,
-    })
-}
-
-/// Remove a single element by DOM ID (`#id`).
-pub fn SseWriter.remove_element_by_id(mut w: SseWriter, id: str) {
-    let sel = if id.starts_with("#") { id.clone() } else { "#$id" }
-    w.remove_elements(sel, SseEventOptions {})
-}
-
-/// Emit a `datastar-patch-signals` SSE event using RFC 7386 JSON Merge Patch semantics.
-pub fn SseWriter.patch_signals(mut w: SseWriter, signals_json: str, opts: PatchSignalsOptions) {
-    if !w.render_events && w.render_text {
-        let clean_id = strip_id_ctrl(opts.event_id)
-        let retry_out = normalized_retry(opts.retry_duration_ms)
-        write_event_header(mut w, "datastar-patch-signals", clean_id, retry_out)
-        if opts.only_if_missing {
-            w.buf.push_str("data: onlyIfMissing true\n")
-        }
-        if !signals_json.is_empty() {
-            let raw = std.bytes.of_str(signals_json)
-            if !has_ctrl_break(raw.view_of()) {
-                w.buf.push_str("data: signals $signals_json\n")
-            } else {
-                for raw_line in signals_json.split("\n") {
-                    w.buf.push_str("data: signals ${strip_cr(raw_line)}\n")
-                }
-            }
-        }
-        w.buf.push_str("\n")
-        return
-    }
-    let lines: Vec<str> = []
-    if opts.only_if_missing {
-        lines.push("onlyIfMissing true")
-    }
-    if !signals_json.is_empty() {
-        push_prefixed_lines(mut lines, "signals ", signals_json)
-    }
-    w.send(.PatchSignals, lines, SseEventOptions {
-        event_id: opts.event_id.clone(),
-        retry_duration_ms: opts.retry_duration_ms,
-    })
-}
-
-/// Convenience helper for `patch_signals` with `onlyIfMissing: true`.
-pub fn SseWriter.patch_signals_if_missing(mut w: SseWriter, signals_json: str) {
-    w.patch_signals(signals_json, PatchSignalsOptions { only_if_missing: true })
-}
-
-/// Encode any `@derive(std.Json)` value and emit it via `datastar-patch-signals`.
-pub fn SseWriter.patch_signals_typed<T: std.Json>(mut w: SseWriter, value: T, opts: PatchSignalsOptions) {
-    let encoded = std.json.encode<T>(value)
-    w.patch_signals(encoded, opts)
-}
-
-/// Emit an RFC 7386 JSON Merge Patch setting each signal key (or dot-nested path) to `null`.
-pub fn SseWriter.remove_signals(mut w: SseWriter, keys: Vec<str>, opts: SseEventOptions) {
+priv fn clean_id_string(s: str) -> str {
+    let raw = std.bytes.of_str(s)
+    if !has_ctrl_break(raw.view_of()) { return s.clone() }
     let b = std.text.Builder.new()
-    b.push_byte('{')
+    push_sanitized_ctrl(mut b, s, false)
+    b.finish()
+}
+
+priv fn push_one_line(mut buf: std.text.Builder, s: str) {
+    push_sanitized_ctrl(mut buf, s, true)
+}
+
+priv fn push_esc_attr_into(mut buf: std.text.Builder, s: str) {
+    let raw = std.bytes.of_str(s)
+    let bytes = raw.view_of()
+    let n = bytes.len()
+    let span: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let c = bytes[i]
+        if c == '&' || c == '"' || c == '<' || c == '>' {
+            if i > span { buf.push_utf8_lossy(bytes[span..i]) }
+            match c {
+                '&' => buf.push_str("&amp;")
+                '"' => buf.push_str("&quot;")
+                '<' => buf.push_str("&lt;")
+                _ => buf.push_str("&gt;")
+            }
+            span = i + 1
+        }
+        i += 1
+    }
+    if n > span { buf.push_utf8_lossy(bytes[span..n]) }
+}
+
+priv fn push_sse_header(mut buf: std.text.Builder, ev_name: str, event_id: str, retry_ms: i64) {
+    buf.push_str("event: ")
+    buf.push_str(ev_name)
+    buf.push_byte('\n')
+    if has_clean_id_bytes(event_id) {
+        buf.push_str("id: ")
+        push_clean_id(mut buf, event_id)
+        buf.push_byte('\n')
+    }
+    let retry_out = normalized_retry(retry_ms)
+    if retry_out > 0 {
+        buf.push_str("retry: ")
+        buf.push_i64(retry_out)
+        buf.push_byte('\n')
+    }
+}
+
+priv fn line_start(mut buf: std.text.Builder, wire: bool, mut first: bool, prefix: str) {
+    if wire {
+        buf.push_str("data: ")
+    } else if !first {
+        buf.push_byte('\n')
+    }
+    first = false
+    buf.push_str(prefix)
+}
+
+priv fn line_end(mut buf: std.text.Builder, wire: bool) {
+    if wire { buf.push_byte('\n') }
+}
+
+priv fn push_prefixed_lines_into(
+    mut buf: std.text.Builder,
+    wire: bool,
+    mut first: bool,
+    prefix: str,
+    text: str,
+) {
+    let raw = std.bytes.of_str(text)
+    let bytes = raw.view_of()
+    let n = bytes.len()
+    if !has_ctrl_break(bytes) {
+        line_start(mut buf, wire, mut first, prefix)
+        buf.push_str(text)
+        line_end(mut buf, wire)
+        return
+    }
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        if bytes[i] == '\n' {
+            let end = if i > start && bytes[i - 1] == '\r' { i - 1 } else { i }
+            line_start(mut buf, wire, mut first, prefix)
+            if end > start { buf.push_utf8_lossy(bytes[start..end]) }
+            line_end(mut buf, wire)
+            start = i + 1
+        }
+        i += 1
+    }
+    let end = if n > start && bytes[n - 1] == '\r' { n - 1 } else { n }
+    line_start(mut buf, wire, mut first, prefix)
+    if end > start { buf.push_utf8_lossy(bytes[start..end]) }
+    line_end(mut buf, wire)
+}
+
+priv fn push_escaped_json_slice(mut buf: std.text.Builder, bytes: [u8], start: u64, end: u64) {
+    buf.push_byte('"')
+    let span = start
+    let i = start
+    while i < end {
+        let c = bytes[i]
+        let esc = match c {
+            '"' => "\\\""
+            '\\' => "\\\\"
+            '\n' => "\\n"
+            '\r' => "\\r"
+            '\t' => "\\t"
+            _ => ""
+        }
+        if !esc.is_empty() {
+            if i > span { buf.push_utf8_lossy(bytes[span..i]) }
+            buf.push_str(esc)
+            span = i + 1
+        }
+        i += 1
+    }
+    if end > span { buf.push_utf8_lossy(bytes[span..end]) }
+    buf.push_byte('"')
+}
+
+priv fn push_nested_null(mut buf: std.text.Builder, key: str) {
+    let raw = std.bytes.of_str(key)
+    let bytes = raw.view_of()
+    let n = bytes.len()
+    let seg_start: u64 = 0
+    let depth: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        if bytes[i] == '.' {
+            push_escaped_json_slice(mut buf, bytes, seg_start, i)
+            buf.push_str(":{")
+            depth += 1
+            seg_start = i + 1
+        }
+        i += 1
+    }
+    push_escaped_json_slice(mut buf, bytes, seg_start, n)
+    buf.push_str(":null")
+    let d: u64 = 0
+    while d < depth {
+        buf.push_byte('}')
+        d += 1
+    }
+}
+
+priv fn push_remove_signals_json(mut buf: std.text.Builder, keys: Vec<str>) {
+    buf.push_byte('{')
     let first = true
     for k in keys {
         if k.is_empty() { continue }
-        if !first { b.push_byte(',') }
+        if !first { buf.push_byte(',') }
         first = false
-        let dot: Option<u64> = try k.find(".")
-        if dot is .Some(_) {
-            let parts_raw = k.split(".")
-            let parts: Vec<str> = []
-            for p in parts_raw {
-                parts.push(p.clone())
-            }
-            let head = escape_json_str(parts[0].clone())
-            let tail = build_nested_null(parts, 1)
-            b.push_str("$head:$tail")
-        } else {
-            b.push_str("${escape_json_str(k)}:null")
+        push_nested_null(mut buf, k)
+    }
+    buf.push_byte('}')
+}
+
+priv fn push_patch_elements_data(
+    mut buf: std.text.Builder,
+    wire: bool,
+    elements: str,
+    opts: PatchElementsOptions,
+) {
+    let mode_s = opts.mode.as_str()
+    let ns_s = opts.ns.as_str()
+    let first = true
+    if !opts.selector.is_empty() {
+        line_start(mut buf, wire, mut first, "selector ")
+        push_one_line(mut buf, opts.selector)
+        line_end(mut buf, wire)
+    }
+    if mode_s != "outer" {
+        line_start(mut buf, wire, mut first, "mode ")
+        buf.push_str(mode_s)
+        line_end(mut buf, wire)
+    }
+    if opts.use_view_transition {
+        line_start(mut buf, wire, mut first, "useViewTransition true")
+        line_end(mut buf, wire)
+        if !opts.view_transition_selector.is_empty() {
+            line_start(mut buf, wire, mut first, "viewTransitionSelector ")
+            push_one_line(mut buf, opts.view_transition_selector)
+            line_end(mut buf, wire)
         }
     }
-    b.push_byte('}')
-    w.patch_signals(b.finish(), PatchSignalsOptions {
-        event_id: opts.event_id.clone(),
-        retry_duration_ms: opts.retry_duration_ms,
-    })
+    if ns_s != "html" {
+        line_start(mut buf, wire, mut first, "namespace ")
+        buf.push_str(ns_s)
+        line_end(mut buf, wire)
+    }
+    if !elements.is_empty() && !(opts.mode is .Remove) {
+        push_prefixed_lines_into(mut buf, wire, mut first, "elements ", elements)
+    }
 }
 
-/// Emit a `<script>` tag appended to `body` via `datastar-patch-elements` per SDK ADR.
-pub fn SseWriter.execute_script(mut w: SseWriter, script: str, opts: ExecuteScriptOptions) {
-    let tag = std.text.Builder.new()
-    tag.push_str("<script")
+priv fn push_patch_signals_data(
+    mut buf: std.text.Builder,
+    wire: bool,
+    signals_json: str,
+    only_if_missing: bool,
+) {
+    let first = true
+    if only_if_missing {
+        line_start(mut buf, wire, mut first, "onlyIfMissing true")
+        line_end(mut buf, wire)
+    }
+    if !signals_json.is_empty() {
+        push_prefixed_lines_into(mut buf, wire, mut first, "signals ", signals_json)
+    }
+}
+
+priv fn push_script_open_tag(mut buf: std.text.Builder, opts: ExecuteScriptOptions) {
+    buf.push_str("<script")
     for attr in opts.attributes {
-        tag.push_str(" ${attr.0}=\"${esc_attr_val(attr.1)}\"")
+        buf.push_byte(' ')
+        buf.push_str(attr.0)
+        buf.push_str("=\"")
+        push_esc_attr_into(mut buf, attr.1)
+        buf.push_byte('"')
     }
     if opts.auto_remove {
-        tag.push_str(" data-effect=\"el.remove()\"")
+        buf.push_str(" data-effect=\"el.remove()\"")
     }
-    let safe_script = script.replace("</", "<\\/")
-    tag.push_str(">$safe_script</script>")
-    w.patch_elements(tag.finish(), PatchElementsOptions {
-        selector: "body",
-        mode: .Append,
-        event_id: opts.event_id.clone(),
-        retry_duration_ms: opts.retry_duration_ms,
-    })
+    buf.push_byte('>')
 }
 
+priv fn push_execute_script_data(
+    mut buf: std.text.Builder,
+    wire: bool,
+    script: str,
+    opts: ExecuteScriptOptions,
+) {
+    let first = true
+    line_start(mut buf, wire, mut first, "selector body")
+    line_end(mut buf, wire)
+    line_start(mut buf, wire, mut first, "mode append")
+    line_end(mut buf, wire)
+    line_start(mut buf, wire, mut first, "elements ")
+    push_script_open_tag(mut buf, opts)
+    let raw = std.bytes.of_str(script)
+    let bytes = raw.view_of()
+    let n = bytes.len()
+    let span: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let b = bytes[i]
+        if b == '<' && i + 1 < n && bytes[i + 1] == '/' {
+            if i > span { buf.push_utf8_lossy(bytes[span..i]) }
+            buf.push_str("<\\/")
+            i += 2
+            span = i
+        } else if b == '\n' {
+            let end = if i > span && bytes[i - 1] == '\r' { i - 1 } else { i }
+            if end > span { buf.push_utf8_lossy(bytes[span..end]) }
+            line_end(mut buf, wire)
+            line_start(mut buf, wire, mut first, "elements ")
+            i += 1
+            span = i
+        } else {
+            i += 1
+        }
+    }
+    let end = if n > span && bytes[n - 1] == '\r' { n - 1 } else { n }
+    if end > span { buf.push_utf8_lossy(bytes[span..end]) }
+    buf.push_str("</script>")
+    line_end(mut buf, wire)
+}
+
+priv fn make_sse_event(ev_name: str, event_id: str, retry_ms: i64, move data: str) -> SseEvent {
+    SseEvent {
+        event: ev_name.clone(),
+        id: clean_id_string(event_id),
+        retry_ms: normalized_retry(retry_ms),
+        data: move data,
+    }
+}
+
+// --- Root tag ID extraction & centralized pure validators ---
+
 priv fn ascii_lc(b: u8) -> u8 {
-    if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+    if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
 }
 
 priv fn skip_ws_and_comments(bytes: [u8], mut i: u64) {
@@ -510,13 +466,8 @@ priv fn has_html_id_attr(html: str) -> bool {
     root_tag_id(html) is .Some(_)
 }
 
-/// Strict validating variant of `patch_elements`. Catches ignored `view_transition_selector`,
-/// missing/empty selectors on targeted modes, and missing `id="..."` on `outer`/`replace` morphs.
-pub fn SseWriter.try_patch_elements(
-    mut w: SseWriter,
-    elements: str,
-    opts: PatchElementsOptions,
-) fails { DatastarError } {
+/// Validate a `datastar-patch-elements` payload before emitting any bytes.
+pub fn validate_patch_elements(elements: str, opts: PatchElementsOptions) fails { DatastarError } {
     if !opts.use_view_transition && !opts.view_transition_selector.trim().is_empty() {
         fail DatastarError.ignored_view_transition_selector("view_transition_selector is ignored when use_view_transition is false")
     }
@@ -544,44 +495,27 @@ pub fn SseWriter.try_patch_elements(
     } else if elements.trim().is_empty() {
         fail DatastarError.empty_elements("mode '${opts.mode.as_str()}' requires non-empty elements HTML")
     }
-    w.patch_elements(elements, opts)
 }
 
-/// Compile-time guaranteed non-empty removal taking a validated `Selector`.
-pub fn SseWriter.try_remove_elements(mut w: SseWriter, sel: Selector, opts: SseEventOptions) {
-    w.remove_elements(sel.as_str(), opts)
-}
-
-/// Strict validating variant of `patch_signals`. Rejects malformed JSON, `null`, arrays, and primitives.
-pub fn SseWriter.try_patch_signals(
-    mut w: SseWriter,
-    signals_json: str,
-    opts: PatchSignalsOptions,
-) fails { DatastarError } {
+/// Validate that `signals_json` is a well-formed JSON object (RFC 7386 merge patch).
+pub fn validate_patch_signals(signals_json: str) fails { DatastarError } {
     let t = signals_json.trim()
     if t.is_empty() {
         fail DatastarError.non_object_signals("signals payload is empty")
     }
-    // Fast-fail common non-object JSON literals before running the cursor validator.
     if t == "null" || t.starts_with("[") {
         fail DatastarError.non_object_signals("signals payload must be a JSON object, got '$t'")
     }
     if !is_valid_json(t) {
         fail DatastarError.invalid_json("signals payload is not valid JSON")
     }
-    // Valid JSON starting with '{' can only be an object.
     if !t.starts_with("{") {
         fail DatastarError.non_object_signals("signals payload must be a JSON object, got '$t'")
     }
-    w.patch_signals(signals_json, opts)
 }
 
-/// Strict validating variant of `execute_script`. Rejects empty scripts and duplicate `data-effect` attributes.
-pub fn SseWriter.try_execute_script(
-    mut w: SseWriter,
-    script: str,
-    opts: ExecuteScriptOptions,
-) fails { DatastarError } {
+/// Validate an `ExecuteScript` call before emitting any bytes.
+pub fn validate_execute_script(script: str, opts: ExecuteScriptOptions) fails { DatastarError } {
     if script.trim().is_empty() {
         fail DatastarError.empty_script("script body must not be empty")
     }
@@ -593,84 +527,393 @@ pub fn SseWriter.try_execute_script(
             fail DatastarError.duplicate_script_attr("auto_remove already emits data-effect=\"el.remove()\"")
         }
     }
-    w.execute_script(script, opts)
 }
 
-/// Emit a raw `retry: <ms>\n\n` directive (optional standalone helper).
-pub fn SseWriter.retry_ms(mut w: SseWriter, ms: i64) {
-    w.buf.push_str("retry: $ms\n\n")
-}
+// --- Layer 1: Direct buffer writers (zero wrapper, ideal for loops) ---
 
-/// Return a copy of the accumulated structured SSE events (for `http.SseHub` / `hyper.Event`).
-pub fn SseWriter.events(w: SseWriter) -> Vec<SseEvent> {
-    let out: Vec<SseEvent> = []
-    for ev in w.events_buf {
-        out.push(SseEvent {
-            event: ev.event.clone(),
-            id: ev.id.clone(),
-            retry_ms: ev.retry_ms,
-            data: ev.data.clone(),
-        })
+/// Low-level ADR-ordered SSE emitter writing directly into `buf`.
+pub fn write_send(
+    mut buf: std.text.Builder,
+    event_type: EventType,
+    data_lines: Vec<str>,
+    opts: SseEventOptions,
+) {
+    push_sse_header(mut buf, event_type.as_str(), opts.event_id, opts.retry_duration_ms)
+    for i in 0..data_lines.len() {
+        buf.push_str("data: ")
+        buf.push_str(data_lines[i])
+        buf.push_byte('\n')
     }
-    out
+    buf.push_byte('\n')
 }
 
-/// Consume the writer and return accumulated structured SSE events (for `http.SseHub` / `hyper.Event`).
-pub fn SseWriter.into_events(move w: SseWriter) -> Vec<SseEvent> {
-    w.events_buf
+/// Write a `datastar-patch-elements` SSE block directly into `buf` with only non-default options.
+pub fn write_patch_elements(mut buf: std.text.Builder, elements: str, opts: PatchElementsOptions) {
+    push_sse_header(mut buf, "datastar-patch-elements", opts.event_id, opts.retry_duration_ms)
+    push_patch_elements_data(mut buf, true, elements, opts)
+    buf.push_byte('\n')
+}
+
+pub fn write_patch_elements_outer(mut buf: std.text.Builder, elements: str) {
+    write_patch_elements(mut buf, elements, PatchElementsOptions {})
+}
+
+pub fn write_patch_elements_inner(mut buf: std.text.Builder, selector: str, elements: str) {
+    write_patch_elements(mut buf, elements, PatchElementsOptions {
+        selector: selector.clone(),
+        mode: .Inner,
+    })
+}
+
+pub fn write_remove_elements(mut buf: std.text.Builder, selector: str, opts: SseEventOptions) {
+    write_patch_elements(mut buf, "", PatchElementsOptions {
+        selector: selector.clone(),
+        mode: .Remove,
+        event_id: opts.event_id.clone(),
+        retry_duration_ms: opts.retry_duration_ms,
+    })
+}
+
+pub fn write_remove_element_by_id(mut buf: std.text.Builder, id: str) {
+    if id.starts_with("#") {
+        write_remove_elements(mut buf, id, SseEventOptions {})
+    } else {
+        write_remove_elements(mut buf, "#$id", SseEventOptions {})
+    }
+}
+
+/// Write a `datastar-patch-signals` SSE block directly into `buf` (RFC 7386 JSON Merge Patch).
+pub fn write_patch_signals(mut buf: std.text.Builder, signals_json: str, opts: PatchSignalsOptions) {
+    push_sse_header(mut buf, "datastar-patch-signals", opts.event_id, opts.retry_duration_ms)
+    push_patch_signals_data(mut buf, true, signals_json, opts.only_if_missing)
+    buf.push_byte('\n')
+}
+
+pub fn write_patch_signals_if_missing(mut buf: std.text.Builder, signals_json: str) {
+    write_patch_signals(mut buf, signals_json, PatchSignalsOptions { only_if_missing: true })
+}
+
+pub fn write_patch_signals_typed<T: std.Json>(
+    mut buf: std.text.Builder,
+    value: T,
+    opts: PatchSignalsOptions,
+) {
+    let encoded = std.json.encode<T>(value)
+    write_patch_signals(mut buf, encoded, opts)
+}
+
+/// Write an RFC 7386 `null` merge patch directly into `buf` without intermediate builders.
+pub fn write_remove_signals(mut buf: std.text.Builder, keys: Vec<str>, opts: SseEventOptions) {
+    push_sse_header(mut buf, "datastar-patch-signals", opts.event_id, opts.retry_duration_ms)
+    buf.push_str("data: signals ")
+    push_remove_signals_json(mut buf, keys)
+    buf.push_str("\n\n")
+}
+
+/// Write a `<script>` append event directly into `buf` in a single pass.
+pub fn write_execute_script(mut buf: std.text.Builder, script: str, opts: ExecuteScriptOptions) {
+    push_sse_header(mut buf, "datastar-patch-elements", opts.event_id, opts.retry_duration_ms)
+    push_execute_script_data(mut buf, true, script, opts)
+    buf.push_byte('\n')
+}
+
+pub fn write_retry_ms(mut buf: std.text.Builder, ms: i64) {
+    buf.push_str("retry: ")
+    buf.push_i64(ms)
+    buf.push_str("\n\n")
+}
+
+pub fn write_try_patch_elements(
+    mut buf: std.text.Builder,
+    elements: str,
+    opts: PatchElementsOptions,
+) fails { DatastarError } {
+    validate_patch_elements(elements, opts)?
+    write_patch_elements(mut buf, elements, opts)
+}
+
+pub fn write_try_remove_elements(mut buf: std.text.Builder, sel: Selector, opts: SseEventOptions) {
+    write_remove_elements(mut buf, sel.as_str(), opts)
+}
+
+pub fn write_try_patch_signals(
+    mut buf: std.text.Builder,
+    signals_json: str,
+    opts: PatchSignalsOptions,
+) fails { DatastarError } {
+    validate_patch_signals(signals_json)?
+    write_patch_signals(mut buf, signals_json, opts)
+}
+
+pub fn write_try_execute_script(
+    mut buf: std.text.Builder,
+    script: str,
+    opts: ExecuteScriptOptions,
+) fails { DatastarError } {
+    validate_execute_script(script, opts)?
+    write_execute_script(mut buf, script, opts)
+}
+
+// --- Layer 2: Pure stateless event helpers & `Vec<SseEvent>` push helpers ---
+
+pub fn patch_elements_event(elements: str, opts: PatchElementsOptions) -> str {
+    let b = std.text.Builder.new()
+    write_patch_elements(mut b, elements, opts)
+    b.finish()
+}
+
+pub fn try_patch_elements_event(elements: str, opts: PatchElementsOptions) -> str fails { DatastarError } {
+    let b = std.text.Builder.new()
+    write_try_patch_elements(mut b, elements, opts)?
+    b.finish()
+}
+
+pub fn remove_elements_event(selector: str, opts: SseEventOptions) -> str {
+    let b = std.text.Builder.new()
+    write_remove_elements(mut b, selector, opts)
+    b.finish()
+}
+
+pub fn try_remove_elements_event(sel: Selector, opts: SseEventOptions) -> str {
+    let b = std.text.Builder.new()
+    write_try_remove_elements(mut b, sel, opts)
+    b.finish()
+}
+
+pub fn patch_signals_event(signals_json: str, opts: PatchSignalsOptions) -> str {
+    let b = std.text.Builder.new()
+    write_patch_signals(mut b, signals_json, opts)
+    b.finish()
+}
+
+pub fn try_patch_signals_event(signals_json: str, opts: PatchSignalsOptions) -> str fails { DatastarError } {
+    let b = std.text.Builder.new()
+    write_try_patch_signals(mut b, signals_json, opts)?
+    b.finish()
+}
+
+pub fn patch_signals_typed_event<T: std.Json>(value: T, opts: PatchSignalsOptions) -> str {
+    let b = std.text.Builder.new()
+    write_patch_signals_typed<T>(mut b, value, opts)
+    b.finish()
+}
+
+pub fn remove_signals_event(keys: Vec<str>, opts: SseEventOptions) -> str {
+    let b = std.text.Builder.new()
+    write_remove_signals(mut b, keys, opts)
+    b.finish()
+}
+
+pub fn execute_script_event(script: str, opts: ExecuteScriptOptions) -> str {
+    let b = std.text.Builder.new()
+    write_execute_script(mut b, script, opts)
+    b.finish()
+}
+
+pub fn try_execute_script_event(script: str, opts: ExecuteScriptOptions) -> str fails { DatastarError } {
+    let b = std.text.Builder.new()
+    write_try_execute_script(mut b, script, opts)?
+    b.finish()
+}
+
+pub fn patch_elements_sse_event(elements: str, opts: PatchElementsOptions) -> SseEvent {
+    let b = std.text.Builder.new()
+    push_patch_elements_data(mut b, false, elements, opts)
+    make_sse_event("datastar-patch-elements", opts.event_id, opts.retry_duration_ms, b.finish())
+}
+
+pub fn try_patch_elements_sse_event(elements: str, opts: PatchElementsOptions) -> SseEvent fails { DatastarError } {
+    validate_patch_elements(elements, opts)?
+    patch_elements_sse_event(elements, opts)
+}
+
+pub fn remove_elements_sse_event(selector: str, opts: SseEventOptions) -> SseEvent {
+    patch_elements_sse_event("", PatchElementsOptions {
+        selector: selector.clone(),
+        mode: .Remove,
+        event_id: opts.event_id.clone(),
+        retry_duration_ms: opts.retry_duration_ms,
+    })
+}
+
+pub fn try_remove_elements_sse_event(sel: Selector, opts: SseEventOptions) -> SseEvent {
+    remove_elements_sse_event(sel.as_str(), opts)
+}
+
+pub fn patch_signals_sse_event(signals_json: str, opts: PatchSignalsOptions) -> SseEvent {
+    let b = std.text.Builder.new()
+    push_patch_signals_data(mut b, false, signals_json, opts.only_if_missing)
+    make_sse_event("datastar-patch-signals", opts.event_id, opts.retry_duration_ms, b.finish())
+}
+
+pub fn try_patch_signals_sse_event(signals_json: str, opts: PatchSignalsOptions) -> SseEvent fails { DatastarError } {
+    validate_patch_signals(signals_json)?
+    patch_signals_sse_event(signals_json, opts)
+}
+
+pub fn patch_signals_typed_sse_event<T: std.Json>(value: T, opts: PatchSignalsOptions) -> SseEvent {
+    patch_signals_sse_event(std.json.encode<T>(value), opts)
+}
+
+pub fn remove_signals_sse_event(keys: Vec<str>, opts: SseEventOptions) -> SseEvent {
+    let b = std.text.Builder.new()
+    b.push_str("signals ")
+    push_remove_signals_json(mut b, keys)
+    make_sse_event("datastar-patch-signals", opts.event_id, opts.retry_duration_ms, b.finish())
+}
+
+pub fn execute_script_sse_event(script: str, opts: ExecuteScriptOptions) -> SseEvent {
+    let b = std.text.Builder.new()
+    push_execute_script_data(mut b, false, script, opts)
+    make_sse_event("datastar-patch-elements", opts.event_id, opts.retry_duration_ms, b.finish())
+}
+
+pub fn try_execute_script_sse_event(script: str, opts: ExecuteScriptOptions) -> SseEvent fails { DatastarError } {
+    validate_execute_script(script, opts)?
+    execute_script_sse_event(script, opts)
+}
+
+pub fn push_patch_elements_sse_event(mut events: Vec<SseEvent>, elements: str, opts: PatchElementsOptions) {
+    events.push(patch_elements_sse_event(elements, opts))
+}
+
+pub fn push_try_patch_elements_sse_event(
+    mut events: Vec<SseEvent>,
+    elements: str,
+    opts: PatchElementsOptions,
+) fails { DatastarError } {
+    events.push(try_patch_elements_sse_event(elements, opts)?)
+}
+
+pub fn push_remove_elements_sse_event(mut events: Vec<SseEvent>, selector: str, opts: SseEventOptions) {
+    events.push(remove_elements_sse_event(selector, opts))
+}
+
+pub fn push_patch_signals_sse_event(mut events: Vec<SseEvent>, signals_json: str, opts: PatchSignalsOptions) {
+    events.push(patch_signals_sse_event(signals_json, opts))
+}
+
+pub fn push_try_patch_signals_sse_event(
+    mut events: Vec<SseEvent>,
+    signals_json: str,
+    opts: PatchSignalsOptions,
+) fails { DatastarError } {
+    events.push(try_patch_signals_sse_event(signals_json, opts)?)
+}
+
+pub fn push_patch_signals_typed_sse_event<T: std.Json>(
+    mut events: Vec<SseEvent>,
+    value: T,
+    opts: PatchSignalsOptions,
+) {
+    events.push(patch_signals_typed_sse_event<T>(value, opts))
+}
+
+pub fn push_remove_signals_sse_event(mut events: Vec<SseEvent>, keys: Vec<str>, opts: SseEventOptions) {
+    events.push(remove_signals_sse_event(keys, opts))
+}
+
+pub fn push_execute_script_sse_event(mut events: Vec<SseEvent>, script: str, opts: ExecuteScriptOptions) {
+    events.push(execute_script_sse_event(script, opts))
+}
+
+pub fn push_try_execute_script_sse_event(
+    mut events: Vec<SseEvent>,
+    script: str,
+    opts: ExecuteScriptOptions,
+) fails { DatastarError } {
+    events.push(try_execute_script_sse_event(script, opts)?)
+}
+
+// --- Layer 3: Lean text-only SseWriter (zero double-buffering) ---
+
+/// Text-only SSE event generator conforming 1:1 to `starfederation/datastar/sdk/ADR.md`.
+/// For structured `SseEvent` values (e.g. `http.SseHub`), use `*_sse_event` or `push_*_sse_event`.
+pub struct SseWriter {
+    priv buf: std.text.Builder,
+}
+
+pub fn SseWriter.new() -> SseWriter {
+    SseWriter { buf: std.text.Builder.new() }
+}
+
+pub fn SseWriter.send(mut w: SseWriter, event_type: EventType, data_lines: Vec<str>, opts: SseEventOptions) {
+    write_send(mut w.buf, event_type, data_lines, opts)
+}
+
+pub fn SseWriter.patch_elements(mut w: SseWriter, elements: str, opts: PatchElementsOptions) {
+    write_patch_elements(mut w.buf, elements, opts)
+}
+
+pub fn SseWriter.patch_elements_outer(mut w: SseWriter, elements: str) {
+    write_patch_elements_outer(mut w.buf, elements)
+}
+
+pub fn SseWriter.patch_elements_inner(mut w: SseWriter, selector: str, elements: str) {
+    write_patch_elements_inner(mut w.buf, selector, elements)
+}
+
+pub fn SseWriter.remove_elements(mut w: SseWriter, selector: str, opts: SseEventOptions) {
+    write_remove_elements(mut w.buf, selector, opts)
+}
+
+pub fn SseWriter.remove_element_by_id(mut w: SseWriter, id: str) {
+    write_remove_element_by_id(mut w.buf, id)
+}
+
+pub fn SseWriter.patch_signals(mut w: SseWriter, signals_json: str, opts: PatchSignalsOptions) {
+    write_patch_signals(mut w.buf, signals_json, opts)
+}
+
+pub fn SseWriter.patch_signals_if_missing(mut w: SseWriter, signals_json: str) {
+    write_patch_signals_if_missing(mut w.buf, signals_json)
+}
+
+pub fn SseWriter.patch_signals_typed<T: std.Json>(mut w: SseWriter, value: T, opts: PatchSignalsOptions) {
+    write_patch_signals_typed<T>(mut w.buf, value, opts)
+}
+
+pub fn SseWriter.remove_signals(mut w: SseWriter, keys: Vec<str>, opts: SseEventOptions) {
+    write_remove_signals(mut w.buf, keys, opts)
+}
+
+pub fn SseWriter.execute_script(mut w: SseWriter, script: str, opts: ExecuteScriptOptions) {
+    write_execute_script(mut w.buf, script, opts)
+}
+
+pub fn SseWriter.try_patch_elements(
+    mut w: SseWriter,
+    elements: str,
+    opts: PatchElementsOptions,
+) fails { DatastarError } {
+    write_try_patch_elements(mut w.buf, elements, opts)?
+}
+
+pub fn SseWriter.try_remove_elements(mut w: SseWriter, sel: Selector, opts: SseEventOptions) {
+    write_try_remove_elements(mut w.buf, sel, opts)
+}
+
+pub fn SseWriter.try_patch_signals(
+    mut w: SseWriter,
+    signals_json: str,
+    opts: PatchSignalsOptions,
+) fails { DatastarError } {
+    write_try_patch_signals(mut w.buf, signals_json, opts)?
+}
+
+pub fn SseWriter.try_execute_script(
+    mut w: SseWriter,
+    script: str,
+    opts: ExecuteScriptOptions,
+) fails { DatastarError } {
+    write_try_execute_script(mut w.buf, script, opts)?
+}
+
+pub fn SseWriter.retry_ms(mut w: SseWriter, ms: i64) {
+    write_retry_ms(mut w.buf, ms)
 }
 
 /// Consume the writer and return the complete SSE payload string.
 pub fn SseWriter.finish(move w: SseWriter) -> str {
     w.buf.finish()
-}
-
-// Standalone pure event-block transformers (framework-agnostic, like `datastar-zig`).
-
-pub fn patch_elements_event(elements: str, opts: PatchElementsOptions) -> str {
-    let w = SseWriter.new_text()
-    w.patch_elements(elements, opts)
-    w.finish()
-}
-
-pub fn remove_elements_event(selector: str, opts: SseEventOptions) -> str {
-    let w = SseWriter.new_text()
-    w.remove_elements(selector, opts)
-    w.finish()
-}
-
-pub fn patch_signals_event(signals_json: str, opts: PatchSignalsOptions) -> str {
-    let w = SseWriter.new_text()
-    w.patch_signals(signals_json, opts)
-    w.finish()
-}
-
-pub fn execute_script_event(script: str, opts: ExecuteScriptOptions) -> str {
-    let w = SseWriter.new_text()
-    w.execute_script(script, opts)
-    w.finish()
-}
-
-pub fn patch_elements_sse_event(elements: str, opts: PatchElementsOptions) -> SseEvent {
-    let w = SseWriter.new_events_only()
-    w.patch_elements(elements, opts)
-    w.into_events()[0].clone()
-}
-
-pub fn patch_signals_sse_event(signals_json: str, opts: PatchSignalsOptions) -> SseEvent {
-    let w = SseWriter.new_events_only()
-    w.patch_signals(signals_json, opts)
-    w.into_events()[0].clone()
-}
-
-pub fn remove_elements_sse_event(selector: str, opts: SseEventOptions) -> SseEvent {
-    let w = SseWriter.new_events_only()
-    w.remove_elements(selector, opts)
-    w.into_events()[0].clone()
-}
-
-pub fn execute_script_sse_event(script: str, opts: ExecuteScriptOptions) -> SseEvent {
-    let w = SseWriter.new_events_only()
-    w.execute_script(script, opts)
-    w.into_events()[0].clone()
 }

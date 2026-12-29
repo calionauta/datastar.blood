@@ -1,10 +1,10 @@
 namespace datastar
 
 /// `@derive(datastar.Signals)` on a struct emits a companion `TypeName.Signals` struct
-/// with one `datastar.html.Sig` field per target field, plus `TypeName.Signals.of(value)`
+/// with one `datastar.SignalName` field per target field, plus `TypeName.Signals.of(value)`
 /// returning it. Reading `refs.<field>` is then checked by the compiler: a misspelt
 /// signal name cannot compile.
-@deriver(datastar.derive_signals, outputs: ["struct {T}.Signals", "fn {T}.Signals.of"], uses: [datastar.html.Sig, datastar.html.sig_const])
+@deriver(datastar.derive_signals, outputs: ["struct {T}.Signals", "fn {T}.Signals.of"], uses: [datastar.SignalName, datastar.signal_const])
 pub trait Signals {}
 
 priv fn ds_refuse(field: str, reason: str) -> std.meta.Refused {
@@ -19,8 +19,8 @@ priv fn ds_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Ref
     if fields.len() == 0u64 {
         fail ds_refuse("", "@derive(datastar.Signals) requires at least one field")
     }
-    let sig_def = std.meta.declared_use(s, "datastar.html.Sig")?
-    let sig_fn = std.meta.declared_use(s, "datastar.html.sig_const")?
+    let sig_def = std.meta.declared_use(s, "datastar.SignalName")?
+    let sig_fn = std.meta.declared_use(s, "datastar.signal_const")?
     let b = std.meta.builder(s)
     let target_ty = std.meta.push_ty(
         mut b,
