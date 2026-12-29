@@ -132,7 +132,7 @@ The core SDK (`pkg/datastar`) stays minimal (`~1,950` lines of non-test/non-bund
 
 - **[`pkg/lint`](pkg/lint/README.md) (`datastar.lint`)** — test-time HTML/SSE/cross-reference linter (31 rules, suppression policy, JSON + agent help). Add to `test_deps` with `--path pkg/lint --test` for zero production compile cost.
 - **[`pkg/sugar`](pkg/sugar/README.md) (`datastar.sugar`)** — optional ADR "Sugar Extensions" emitting standard `data-init`/`data-effect`/Web API patterns for the MIT bundle. For first-class reactive attributes with full semantics, consider supporting Star Federation with [Datastar Pro](https://data-star.dev/pro).
-- **[`calionauta/web.blood`](https://github.com/calionauta/web.blood)** — frontend-agnostic web primitives extracted in `v0.10.0`: `web.safe` (`SafeHtml`, `SafeUrl`, `Secret<T>`, `escape_script_json`), `web.assets` (BLAKE3 `AssetManifest`, HTML/CSS rewriters), and `web.native` (Popover/Command/Dialog/Details helpers).
+- **[`calionauta/web.blood`](https://github.com/calionauta/web.blood)** — zero-dep web primitives (`v0.2.0`) filling only what Blood `0.0.26` does not ship: in-memory BLAKE3 `AssetManifest`, ETag matching, HTML/CSS asset rewriters (`web.assets`), and `web.Secret<T>`. For HTML escaping, safe URLs (`html.Url.parse_local`), and typed templates (`html.strict"..."?`), use Blood's official `html` package (`source: .Blood`, `caps: []`).
 - **[`calionauta/live.blood`](https://github.com/calionauta/live.blood)** — Blood-to-Blood typed full-snapshot live state over SSE for `ui.web` Wasm clients (`js/live.js`).
 
 ## Tests
