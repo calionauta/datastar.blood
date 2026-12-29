@@ -293,7 +293,7 @@ priv fn split_datastar_attr(after_data: str) -> (str, str, Vec<str>) {
         let colon: Option<u64> = try after_data.find(":")
         let (base, key) = match colon {
             .Some(ci) => (datastar.ascii_lower(after_data[0..ci].clone()), after_data[ci + 1..after_data.len()].clone())
-            .None => (datastar.ascii_lower(after_data.clone()), "")
+            .None => (datastar.ascii_lower(after_data), "")
         }
         return (base, key, [])
     }
@@ -316,7 +316,7 @@ priv fn split_datastar_attr(after_data: str) -> (str, str, Vec<str>) {
     let colon: Option<u64> = try head.find(":")
     let (base, key) = match colon {
         .Some(ci) => (datastar.ascii_lower(head[0..ci].clone()), head[ci + 1..head.len()].clone())
-        .None => (datastar.ascii_lower(head.clone()), "")
+        .None => (datastar.ascii_lower(head), "")
     }
     (base, key, move mods)
 }
@@ -962,15 +962,13 @@ priv fn scan_html(html: str, cfg: LintConfig, run_rules: bool) -> (Vec<Finding>,
             let nv = nb.view_of()
             while i < n {
                 if i + nl < n && bytes[i] == '<' && bytes[i + 1] == '/' {
-                    let matched = true
-                    for k in 0..nl {
+                    let matched = for k in 0..nl {
                         let cb = bytes[i + k]
                         let lc = if cb >= 'A' && cb <= 'Z' { cb + 32 } else { cb }
                         if lc != nv[k] {
-                            matched = false
-                            break
+                            break false
                         }
-                    }
+                    } else { true }
                     if matched { break }
                 }
                 if bytes[i] == '\n' { line += 1; col = 1 } else { col += 1 }
@@ -1013,8 +1011,8 @@ pub fn collect_html_symbols(html: str) -> HtmlSymbols {
 }
 
 /// Lint an HTML document or fragment for Datastar v1 mistakes, typos, DOM traps, and form issues.
-pub fn lint_html(html: str, cfg: LintConfig) -> Vec<Finding> {
-    let (findings, _) = scan_html(html, cfg, true)
-    append_allowed_attr_checks(mut findings, cfg)
-    apply_suppressions(findings, cfg)
+pub fn lint_html(html: str, config: LintConfig) -> Vec<Finding> {
+    let (findings, _) = scan_html(html, config, true)
+    append_allowed_attr_checks(mut findings, config)
+    apply_suppressions(findings, config)
 }

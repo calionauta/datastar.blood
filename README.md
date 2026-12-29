@@ -7,7 +7,7 @@ Write plain HTML in loops directly into a `std.text.Builder` — no DOM tree bui
 ## Installation
 
 ```sh
-blood pkg add github:calionauta/datastar.blood@v0.10.0 --name datastar
+blood pkg add github:calionauta/datastar.blood@v0.10.1 --name datastar --path pkg/datastar
 blood pkg lock
 ```
 
@@ -16,7 +16,7 @@ Or in `package.blood`:
 ```blood
 Dep {
     name: "datastar"
-    source: .Git { url: "https://github.com/calionauta/datastar.blood.git", tag: "v0.10.0" }
+    source: .Git { url: "https://github.com/calionauta/datastar.blood.git", tag: "v0.10.1", path: "pkg/datastar" }
     caps: []
 }
 ```
@@ -128,7 +128,7 @@ Measured on this Linux `x86_64` host (`blood 0.0.26`, `blood bench`, median ns/i
 
 ## Optional Workspace Packages & Companion Repos
 
-The root SDK stays minimal (`~1,950` lines of non-test/non-bundle code). Optional tooling lives separately so production builds only compile what they use:
+The core SDK (`pkg/datastar`) stays minimal (`~1,950` lines of non-test/non-bundle code). Optional tooling lives separately so production builds only compile what they use:
 
 - **[`pkg/lint`](pkg/lint/README.md) (`datastar.lint`)** — test-time HTML/SSE/cross-reference linter (31 rules, suppression policy, JSON + agent help). Add to `test_deps` with `--path pkg/lint --test` for zero production compile cost.
 - **[`pkg/sugar`](pkg/sugar/README.md) (`datastar.sugar`)** — optional ADR "Sugar Extensions" emitting standard `data-init`/`data-effect`/Web API patterns for the MIT bundle. For first-class reactive attributes with full semantics, consider supporting Star Federation with [Datastar Pro](https://data-star.dev/pro).
@@ -145,4 +145,4 @@ Covers all **20 official Datastar SDK ADR golden conformance vectors**, direct `
 
 ## License
 
-MIT License — see [LICENSE](LICENSE). The embedded Datastar client bundle (`src/bundle.blood`, `datastar.js` v1.0.5) is MIT-licensed by Star Federation.
+MIT License — see [LICENSE](LICENSE). The embedded Datastar client bundle (`pkg/datastar/src/bundle.blood`, `datastar.js` v1.0.5) is MIT-licensed by Star Federation.

@@ -45,7 +45,7 @@ priv fn parse_sse_blocks(sse_body: str) -> Vec<SseEventBlock> {
         let line = if raw.ends_with("\r") { raw[0..raw.len() - 1].clone() } else { raw.clone() }
         if line.is_empty() {
             if !cur_type.is_empty() {
-                blocks.push(make_sse_block(cur_type.clone(), cur_sel.clone(), cur_mode.clone(), cur_oim, move cur_els, move cur_sigs, cur_start))
+                blocks.push(make_sse_block(cur_type, cur_sel, cur_mode, cur_oim, move cur_els, move cur_sigs, cur_start))
                 cur_type = ""
                 cur_sel = ""
                 cur_mode = "outer"
@@ -70,7 +70,7 @@ priv fn parse_sse_blocks(sse_body: str) -> Vec<SseEventBlock> {
         line_no += 1
     }
     if !cur_type.is_empty() {
-        blocks.push(make_sse_block(cur_type.clone(), cur_sel.clone(), cur_mode.clone(), cur_oim, move cur_els, move cur_sigs, cur_start))
+        blocks.push(make_sse_block(cur_type, cur_sel, cur_mode, cur_oim, move cur_els, move cur_sigs, cur_start))
     }
     move blocks
 }
@@ -300,20 +300,20 @@ priv fn lint_sse_internal(blocks: Vec<SseEventBlock>, page_syms: Option<HtmlSymb
 }
 
 /// Lint a raw SSE response body emitted by a Datastar endpoint.
-pub fn lint_sse(sse_body: str, cfg: LintConfig) -> Vec<Finding> {
+pub fn lint_sse(sse_body: str, config: LintConfig) -> Vec<Finding> {
     let blocks = parse_sse_blocks(sse_body)
     let findings = lint_sse_internal(blocks, .None)
-    apply_suppressions(findings, cfg)
+    apply_suppressions(findings, config)
 }
 
 /// Full runtime cross-reference lint: validates page HTML, SSE response, orphan `#id` selectors,
 /// and server writes colliding with client `data-bind` signals. Ideal inside `blood test`.
-pub fn lint_exchange(page_html: str, sse_body: str, cfg: LintConfig) -> Vec<Finding> {
-    let (all, syms) = scan_html(page_html, cfg, true)
-    append_allowed_attr_checks(mut all, cfg)
+pub fn lint_exchange(page_html: str, sse_body: str, config: LintConfig) -> Vec<Finding> {
+    let (all, syms) = scan_html(page_html, config, true)
+    append_allowed_attr_checks(mut all, config)
     let blocks = parse_sse_blocks(sse_body)
     for f in lint_sse_internal(blocks, .Some(syms)) {
         all.push(Finding.new_targeted(f.code, f.severity, f.line, f.col, f.target, f.message, f.fix))
     }
-    apply_suppressions(all, cfg)
+    apply_suppressions(all, config)
 }

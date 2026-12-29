@@ -1,6 +1,7 @@
 namespace datastar.lint
 
 /// Diagnostic severity for `datastar.lint` findings.
+@derive(Copy, Eq)
 pub enum Severity {
     Error,
     Warning,
@@ -44,7 +45,7 @@ pub struct LintConfig {
 pub fn Finding.new(code: str, severity: Severity, line: i64, col: i64, message: str, fix: str) -> Finding {
     Finding {
         code: code.clone(),
-        severity: severity.clone(),
+        severity: severity,
         line: line,
         col: col,
         message: message.clone(),
@@ -65,7 +66,7 @@ pub fn Finding.new_targeted(
 ) -> Finding {
     Finding {
         code: code.clone(),
-        severity: severity.clone(),
+        severity: severity,
         line: line,
         col: col,
         message: message.clone(),
@@ -83,7 +84,7 @@ pub fn is_known_code(code: str) -> bool {
 }
 
 /// Codes whose silent failure mode makes suppression forbidden by default.
-pub fn is_unsuppressible(code: str, cfg: LintConfig) -> bool {
+pub fn is_unsuppressible(code: str, config: LintConfig) -> bool {
     match code {
         "UNKNOWN_ATTR_TYPO"
         | "INVALID_MODIFIER"
@@ -100,7 +101,7 @@ pub fn is_unsuppressible(code: str, cfg: LintConfig) -> bool {
         | "UNSAFE_SRCDOC" => return true
         _ => ()
     }
-    for f in cfg.forbidden_suppressions {
+    for f in config.forbidden_suppressions {
         if f == code {
             return true
         }
@@ -155,11 +156,11 @@ priv fn collect_valid_allows(
     }
 }
 
-/// Apply `cfg.allows` to findings, enforcing `SUPPRESS_UNKNOWN_CODE`, `SUPPRESS_NO_REASON`,
+/// Apply `config.allows` to findings, enforcing `SUPPRESS_UNKNOWN_CODE`, `SUPPRESS_NO_REASON`,
 /// `SUPPRESS_BLOCKED`, and `SUPPRESS_UNUSED` (inspired by `calionauta/datastar-lint`).
 /// When `LintAllow.target` is non-empty, only findings matching that exact target are silenced.
-pub fn apply_suppressions(findings: Vec<Finding>, cfg: LintConfig) -> Vec<Finding> {
-    if cfg.allows.is_empty() {
+pub fn apply_suppressions(findings: Vec<Finding>, config: LintConfig) -> Vec<Finding> {
+    if config.allows.is_empty() {
         let out: Vec<Finding> = []
         for f in findings {
             out.push(Finding.new_targeted(f.code, f.severity, f.line, f.col, f.target, f.message, f.fix))
@@ -170,7 +171,7 @@ pub fn apply_suppressions(findings: Vec<Finding>, cfg: LintConfig) -> Vec<Findin
     let valid_codes: Vec<str> = []
     let valid_targets: Vec<str> = []
     let used_flags: Vec<bool> = []
-    collect_valid_allows(cfg, mut meta, mut valid_codes, mut valid_targets, mut used_flags)
+    collect_valid_allows(config, mut meta, mut valid_codes, mut valid_targets, mut used_flags)
 
     let out: Vec<Finding> = []
     for f in findings {

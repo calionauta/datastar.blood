@@ -22,5 +22,5 @@ SOFTWARE.
 
 ---
 
-The embedded Datastar client bundle (`src/bundle.blood`, `datastar.js` v1.0.5)
+The embedded Datastar client bundle (`pkg/datastar/src/bundle.blood`, `datastar.js` v1.0.5)
 is licensed under the MIT License by Star Federation (https://data-star.dev).

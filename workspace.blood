@@ -1,4 +1,4 @@
 Workspace {
-    members: [".", "pkg/lint", "pkg/sugar"]
+    members: ["pkg/datastar", "pkg/lint", "pkg/sugar"]
     toolchain: "0.0.26"
 }
