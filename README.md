@@ -5,7 +5,7 @@ A zero-dependency, pure-Blood (`caps: []`, `deps: []`) **Datastar v1 SDK** confo
 ## Installation
 
 ```sh
-blood pkg add github:calionauta/datastar.blood@v0.8.1 --name datastar
+blood pkg add github:calionauta/datastar.blood@v0.9.0 --name datastar
 blood pkg lock
 ```
 
@@ -14,7 +14,7 @@ Or in `package.blood`:
 ```blood
 Dep {
     name: "datastar"
-    source: .Git { url: "https://github.com/calionauta/datastar.blood.git", tag: "v0.8.1" }
+    source: .Git { url: "https://github.com/calionauta/datastar.blood.git", tag: "v0.9.0" }
     caps: []
 }
 ```
@@ -195,21 +195,13 @@ Zero new dependencies or capabilities (`deps: []`, `caps: []` preserved).
 - `UNSAFE_SRCDOC` (unsuppressible error): blocks `srcdoc`.
 - `ORPHAN_HTML_TARGET` (warning, full documents only): flags empty or missing `popovertarget` / `commandfor` target IDs.
 
-### `bloodstream` (`pkg/stream`) — typed signal frames for Blood-to-Blood UIs
+### Blood-to-Blood clients → `live.blood`
 
-Workspace member for apps whose client is compiled from Blood (`pkg/ui.web`, Wasm) and whose server is Blood (`pkg/http`, SSE): one `@derive(std.Json)` struct on both ends, no attribute strings. It stays pure (`deps` only on `datastar`) and carries the protocol: `patch_signals`, `read_patch`, `encode_sse`; both fail fast with `WRONG_EVENT` for a non-`datastar-patch-signals` event.
+[L15] Apps whose client is compiled from Blood (`pkg/ui.web`, Wasm) and whose server is Blood (`pkg/http`, SSE) get typed live state from the companion package **`live.blood`**: one `@derive(std.Json)` struct on both ends, `live.encode<T>` / `live.decode<T>` with a `Native` codec (`live-patch`) and a `Datastar` codec (`datastar-patch-signals` + `signals ` line), one full snapshot per event, fail-fast `live.Error` codes, and a zero-dependency JS transport (`js/live.js`) for the zero-import Wasm host.
 
-The `http` attachment lives in a separate standalone package, `integrations/http` (`bloodstream-http`), so the root package keeps `deps: []`, `caps: []` and this workspace member stays pure. It maps `datastar.SseEvent` to `http.SseFrame` and publishes/subscribes through the real `http.SseHub` service: `frame`, `publish`, `publish_signals`, `publish_typed`, `join`, `send`, `join_with`, `leave`. `frame` refuses non-zero `retry_ms` (an `http.SseFrame` has no retry field) instead of dropping it silently.
+`ui.web` wasm modules are zero-import by design (`pkg/ui/web/js/window.js` instantiates with `{}` and throws on any import), so the host JavaScript owns the SSE connection and feeds each event into the Blood client's `live_feed(handle, name, data)` export; local interactions leave as intents through `live_take_intent` + `POST`.
 
-`ui.web` wasm modules are zero-import by design (`pkg/ui/web/js/window.js` instantiates with `{}` and throws on any import), so no SSE client can live inside a `ui.web` app; the host JavaScript owns the transport and feeds events into the Blood client, where `bloodstream.read_patch<T>` turns each event into the typed state struct.
-
-```blood
-let ev = bloodstream.patch_signals(Counter { count: 3, label: "hi" }, datastar.PatchSignalsOptions {})
-let back = bloodstream.read_patch<Counter>(ev)?
-let sse = bloodstream.encode_sse(ev)?
-```
-
-The root package stays `deps: []`, `caps: []`; `pkg/stream` depends only on `datastar`. `integrations/http` is its own workspace (deps `datastar` at the matching release tag + `http`), checked and tested from its own directory with `blood check && blood test`.
+The root package stays `deps: []`, `caps: []` and ships only the SDK (SSE writer, attributes, lint, bundle). The former `pkg/stream` (`bloodstream`) workspace member and `integrations/http` (`bloodstream-http`) were removed in 0.9.0.
 
 ## Performance & Fail-Fast Inputs (v0.5.0)
 
@@ -256,10 +248,9 @@ Fail-fast additions so mistakes surface at the call site instead of as a silent 
 
 ```sh
 blood check && blood test && bandage --fail-on warn
-(cd integrations/http && blood check && blood test)
 ```
 
-Runs across the workspace: `src/datastar_tests.blood` (all **20 official Datastar SDK ADR golden conformance test vectors**, typed builders, strict `SseWriter.try_*` validators, `compat` shims, `html` builder, fail-fast validators, and a rendered page using every `compat` helper asserted lint-clean with `strict_pro: true`), `src/lint_tests.blood` (HTML/SSE/cross-reference rules, suppression policy, `PRO_ATTR` shim hints and `code_help`), and `pkg/stream/src/stream_tests.blood` (typed signal frames round-trip). `blood bench` runs `src/bench.blood`.
+Runs across the workspace: `src/datastar_tests.blood` (all **20 official Datastar SDK ADR golden conformance test vectors**, typed builders, strict `SseWriter.try_*` validators, `compat` shims, `html` builder, fail-fast validators, and a rendered page using every `compat` helper asserted lint-clean with `strict_pro: true`), `src/lint_tests.blood` (HTML/SSE/cross-reference rules, suppression policy, `PRO_ATTR` shim hints and `code_help`), .`blood bench` runs `src/bench.blood`.
 
 ## License
 
