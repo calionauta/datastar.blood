@@ -5,7 +5,7 @@ A zero-dependency, pure-Blood (`caps: []`, `deps: []`) **Datastar v1 SDK** confo
 ## Installation
 
 ```sh
-blood pkg add github:calionauta/datastar.blood@v0.9.0 --name datastar
+blood pkg add github:calionauta/datastar.blood@v0.9.1 --name datastar
 blood pkg lock
 ```
 
@@ -14,7 +14,7 @@ Or in `package.blood`:
 ```blood
 Dep {
     name: "datastar"
-    source: .Git { url: "https://github.com/calionauta/datastar.blood.git", tag: "v0.9.0" }
+    source: .Git { url: "https://github.com/calionauta/datastar.blood.git", tag: "v0.9.1" }
     caps: []
 }
 ```
