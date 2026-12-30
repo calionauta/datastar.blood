@@ -46,18 +46,18 @@ test "datastar.lint html catches typos events modifiers foreign handlers and for
 test "datastar.lint exchange cross-references orphan selectors and bound signals" {
     let page = "<div id=\"feed\"></div><form data-on:submit=\"@post('/s')\"><input name=\"q\" data-bind=\"searchQuery\" /></form>"
 
-    let b_bad = std.text.Builder.new()
+    let b_bad = std.bytes.Bytes.new()
     datastar.patch_elements(mut b_bad, "<div id=\"missing\">hi</div>", selector: "#missing", mode: .Inner)
     datastar.patch_signals(mut b_bad, "{\"searchQuery\":\"stale\",\"count\":1}")
-    let f_bad = datastar.lint.lint_exchange(page, b_bad.finish(), datastar.lint.LintConfig {})
+    let f_bad = datastar.lint.lint_exchange(page, b_bad.into_str_lossy(), datastar.lint.LintConfig {})
     assert has_code(f_bad, "CROSSREF_ORPHAN_SELECTOR")
     assert has_code(f_bad, "CLIENT_BOUND_SIGNAL_WRITTEN")
 
-    let b_ok = std.text.Builder.new()
+    let b_ok = std.bytes.Bytes.new()
     datastar.patch_elements(mut b_ok, "<div id=\"feed\">updated</div>")
     datastar.patch_signals(mut b_ok, "{\"searchQuery\":\"seed\"}", only_if_missing: true)
     datastar.patch_signals(mut b_ok, "{\"count\":2}")
-    let f_ok = datastar.lint.lint_exchange(page, b_ok.finish(), datastar.lint.LintConfig {})
+    let f_ok = datastar.lint.lint_exchange(page, b_ok.into_str_lossy(), datastar.lint.LintConfig {})
     assert f_ok.is_empty()
     datastar.lint.assert_no_errors(f_ok)?
 }
@@ -127,7 +127,7 @@ test "lint PRO_ATTR points to Datastar Pro and optional datastar.sugar without c
 
 test "lint supports scoped LintAllow.target wildcard prefixes match-media ALLOW_REDUNDANT_CORE and assert_clean" {
     let page = "<div id=\"app\" data-tl-node=\"1\" data-tl-detail=\"2\" data-match-media=\"(min-width: 48rem)\"><input data-bind=\"speech\" /><input data-bind=\"draft\" /></div>"
-    let buf = std.text.Builder.new()
+    let buf = std.bytes.Bytes.new()
     datastar.patch_signals(mut buf, "{\"speech\":\"\",\"draft\":\"clobbered\"}")
     let cfg = datastar.lint.LintConfig {
         strict_pro: true,
@@ -140,7 +140,7 @@ test "lint supports scoped LintAllow.target wildcard prefixes match-media ALLOW_
             },
         ],
     }
-    let fs = datastar.lint.lint_exchange(page, buf.finish(), cfg)
+    let fs = datastar.lint.lint_exchange(page, buf.into_str_lossy(), cfg)
     assert has_code(fs, "ALLOW_REDUNDANT_CORE")
     assert has_code(fs, "PRO_ATTR")
     assert has_code(fs, "CLIENT_BOUND_SIGNAL_WRITTEN")

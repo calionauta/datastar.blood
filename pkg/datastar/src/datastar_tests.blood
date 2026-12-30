@@ -14,7 +14,7 @@ struct SignalProbe {
 }
 
 priv fn hex_prefix_test(digest: [u8], take_bytes: u64) -> str {
-    let out = std.text.Builder.new()
+    let out = std.bytes.Bytes.new()
     let i: u64 = 0
     while i < take_bytes {
         let b = digest[i]
@@ -24,10 +24,10 @@ priv fn hex_prefix_test(digest: [u8], take_bytes: u64) -> str {
         out.push_byte(if lo < 10u8 { '0' + lo } else { 'a' + (lo - 10u8) })
         i += 1
     }
-    out.finish()
+    out.into_str_lossy()
 }
 
-priv fn write_frame_may_fail(mut buf: std.text.Builder, should_fail: bool) fails { datastar.DatastarError } {
+priv fn write_frame_may_fail(mut buf: std.bytes.Bytes, should_fail: bool) fails { datastar.DatastarError } {
     let f = datastar.begin_patch_elements(mut buf, selector: "#slot", mode: .Inner)
     errdefer f.abort()
     f.push(mut buf, "<p>partial</p>")
@@ -110,9 +110,9 @@ test "adr golden: removeElements cases" {
     assert r1 == "event: datastar-patch-elements\ndata: selector #target\ndata: mode remove\n\n"
 
     // 6. removeElementsWithoutDefaults
-    let b2 = std.text.Builder.new()
+    let b2 = std.bytes.Bytes.new()
     datastar.remove_element_by_id(mut b2, "target")
-    assert b2.finish() == "event: datastar-patch-elements\ndata: selector #target\ndata: mode remove\n\n"
+    assert b2.into_str_lossy() == "event: datastar-patch-elements\ndata: selector #target\ndata: mode remove\n\n"
 
     // 7. removeElementsWithAllOptions
     let r3 = datastar.patch_elements_str(
@@ -156,9 +156,9 @@ test "adr golden: patchSignals and removeSignals cases" {
     assert s5 == "event: datastar-patch-signals\ndata: signals {\"one\":\"first\\n signal\",\"two\":\"second signal\"}\n\n"
 
     // 13. removeSignalsWithDefaults
-    let b6 = std.text.Builder.new()
+    let b6 = std.bytes.Bytes.new()
     datastar.remove_signals(mut b6, ["one"])
-    assert b6.finish() == "event: datastar-patch-signals\ndata: signals {\"one\":null}\n\n"
+    assert b6.into_str_lossy() == "event: datastar-patch-signals\ndata: signals {\"one\":null}\n\n"
 
     // 14. removeSignalsWithAllOptions (nested dot path + empty key ignored + JSON escaping)
     let r_ev = datastar.remove_signals_str(["", "one", "two.alpha"], event_id: "event1", retry_duration_ms: 2000)
@@ -204,14 +204,14 @@ test "adr golden: executeScript and sendTwoEvents cases" {
     assert x4_cr == "event: datastar-patch-elements\ndata: selector body\ndata: mode append\ndata: elements <script data-effect=\"el.remove()\">const a = 1;\ndata: elements const b = 2;<<\\/script></script>\n\n"
 
     // 19. sendTwoEvents
-    let buf = std.text.Builder.new()
+    let buf = std.bytes.Bytes.new()
     datastar.patch_elements(mut buf, "<div>Merge</div>")
     datastar.patch_elements(mut buf, "<div>Merge 2</div>")
-    assert buf.finish() == "event: datastar-patch-elements\ndata: elements <div>Merge</div>\n\nevent: datastar-patch-elements\ndata: elements <div>Merge 2</div>\n\n"
+    assert buf.into_str_lossy() == "event: datastar-patch-elements\ndata: elements <div>Merge</div>\n\nevent: datastar-patch-elements\ndata: elements <div>Merge 2</div>\n\n"
 
-    let buf_send = std.text.Builder.new()
+    let buf_send = std.bytes.Bytes.new()
     datastar.send(mut buf_send, .PatchSignals, ["signals {\"a\":1}"], event_id: "s1", retry_duration_ms: 1500)
-    assert buf_send.finish() == "event: datastar-patch-signals\nid: s1\nretry: 1500\ndata: signals {\"a\":1}\n\n"
+    assert buf_send.into_str_lossy() == "event: datastar-patch-signals\nid: s1\nretry: 1500\ndata: signals {\"a\":1}\n\n"
 }
 
 test "adr golden: readSignals and query_param edge cases" {
@@ -256,8 +256,8 @@ test "adr golden: readSignals and query_param edge cases" {
 }
 
 test "layer 1 direct Builder writers, sugar escaping, and 100-item plain HTML loop" {
-    let buf = std.text.Builder.new()
-    let rows = std.text.Builder.new()
+    let buf = std.bytes.Bytes.new()
+    let rows = std.bytes.Bytes.new()
     rows.push_str("<ul id=\"items\">")
     for i in 0..100 {
         rows.push_str("<li>")
@@ -266,7 +266,7 @@ test "layer 1 direct Builder writers, sugar escaping, and 100-item plain HTML lo
         rows.push_str("</li>")
     }
     rows.push_str("</ul>")
-    datastar.patch_elements(mut buf, rows.finish())
+    datastar.patch_elements(mut buf, rows.into_str_lossy())
     datastar.patch_elements(mut buf, "<span>ok</span>", selector: "#slot", mode: .Inner)
     datastar.remove_element_by_id(mut buf, "stale")
     datastar.patch_signals(mut buf, "{\"ready\":true}", only_if_missing: true)
@@ -281,7 +281,7 @@ test "layer 1 direct Builder writers, sugar escaping, and 100-item plain HTML lo
     datastar.console_error(mut buf, "oops")
     datastar.dispatch_custom_event(mut buf, "db-toast", "{\"ok\":true}", selector: "#app")
     datastar.dispatch_custom_event(mut buf, "doc-toast", "")
-    let out = buf.finish()
+    let out = buf.into_str_lossy()
     assert out.contains("<li>item #0</li>")
     assert out.contains("<li>item #99</li>")
     assert out.contains("data: selector #slot\ndata: mode inner")
@@ -300,14 +300,14 @@ test "layer 1 direct Builder writers, sugar escaping, and 100-item plain HTML lo
     assert out.contains("document.dispatchEvent(new CustomEvent('doc-toast', {bubbles:true,cancelable:true,composed:true,detail:{}}))")
 
     // Script breakout and newline injection guards on all JS sugar helpers
-    let sec = std.text.Builder.new()
+    let sec = std.bytes.Bytes.new()
     datastar.redirect(mut sec, "/ok</script><img src=x>\n'\\")
     datastar.redirect_local(mut sec, "/ok</script>'")
     datastar.replace_url(mut sec, "/a</script>'\\")
     datastar.console_log(mut sec, "x</script>'")
     datastar.console_error(mut sec, "y</script>'")
     datastar.dispatch_custom_event(mut sec, "ev", "{\"a\":\"</script>\nline2\r\nline3\"}", selector: "#a</script>'")
-    let sec_out = sec.finish()
+    let sec_out = sec.into_str_lossy()
     assert !sec_out.contains("'/ok</script>")
     assert !sec_out.contains("'/a</script>")
     assert !sec_out.contains("'x</script>")
@@ -319,7 +319,7 @@ test "layer 1 direct Builder writers, sugar escaping, and 100-item plain HTML lo
     assert !sec_out.contains("\"a\":\"</script>")
     assert sec_out.contains("querySelectorAll('#a<\\/script>\\'')")
 
-    let b2 = std.text.Builder.new()
+    let b2 = std.bytes.Bytes.new()
     datastar.try_redirect_local(mut b2, "/room?code=abc")?
     let bad_redir: Option<()> = try { datastar.try_redirect_local(mut b2, "//evil.com")? }
     assert bad_redir is .None
@@ -411,44 +411,44 @@ test "immediate-mode ElementsFrame parity across every UTF-8 split, escapes, rem
             let left = s[0..k]
             let right = s[k..n]
 
-            let bw = std.text.Builder.new()
+            let bw = std.bytes.Bytes.new()
             let fw = datastar.begin_patch_elements(mut bw, selector: "#slot", mode: .Inner, event_id: "e1", retry_duration_ms: 1500)
             fw.push(mut bw, left)
             fw.push(mut bw, "")
             fw.push(mut bw, right)
             fw.finish(mut bw)
-            assert bw.finish() == expected_wire
+            assert bw.into_str_lossy() == expected_wire
 
-            let bd = std.text.Builder.new()
+            let bd = std.bytes.Bytes.new()
             let fd = datastar.begin_patch_elements_data(mut bd, selector: "#slot", mode: .Inner, event_id: "e1", retry_duration_ms: 1500)
             fd.push(mut bd, left)
             fd.push(mut bd, "")
             fd.push(mut bd, right)
             fd.finish(mut bd)
-            assert bd.finish() == expected_data
+            assert bd.into_str_lossy() == expected_data
         }
     }
 
     // Empty push on fresh frame emits no elements line
-    let b_empty = std.text.Builder.new()
+    let b_empty = std.bytes.Bytes.new()
     let f_empty = datastar.begin_patch_elements(mut b_empty)
     f_empty.push(mut b_empty, "")
     f_empty.push_escaped(mut b_empty, "")
     f_empty.finish(mut b_empty)
-    assert b_empty.finish() == datastar.patch_elements_str("")
+    assert b_empty.into_str_lossy() == datastar.patch_elements_str("")
 
     // mode: .Remove suppresses all chunk pushes including integers
-    let b_rem = std.text.Builder.new()
+    let b_rem = std.bytes.Bytes.new()
     let f_rem = datastar.begin_patch_elements(mut b_rem, selector: "#gone", mode: .Remove)
     f_rem.push(mut b_rem, "<div>ignored</div>")
     f_rem.push_escaped(mut b_rem, "<ignored>&")
     f_rem.push_u64(mut b_rem, 99u64)
     f_rem.push_i64(mut b_rem, -42)
     f_rem.finish(mut b_rem)
-    assert b_rem.finish() == datastar.remove_elements_str("#gone")
+    assert b_rem.into_str_lossy() == datastar.remove_elements_str("#gone")
 
     // push_u64 and push_i64 at frame start, after \r (clears pending_cr), and after \n
-    let b_num = std.text.Builder.new()
+    let b_num = std.bytes.Bytes.new()
     let f_num = datastar.begin_patch_elements(mut b_num, selector: "#n", mode: .Inner)
     f_num.push_u64(mut b_num, 7u64)
     f_num.push(mut b_num, "a\r")
@@ -456,52 +456,52 @@ test "immediate-mode ElementsFrame parity across every UTF-8 split, escapes, rem
     f_num.push(mut b_num, "\n")
     f_num.push_u64(mut b_num, 9u64)
     f_num.finish(mut b_num)
-    assert b_num.finish() == datastar.patch_elements_str("7a\r-42\n9", selector: "#n", mode: .Inner)
+    assert b_num.into_str_lossy() == datastar.patch_elements_str("7a\r-42\n9", selector: "#n", mode: .Inner)
 
-    let b_num_cr = std.text.Builder.new()
+    let b_num_cr = std.bytes.Bytes.new()
     let f_num_cr = datastar.begin_patch_elements(mut b_num_cr, selector: "#n", mode: .Inner)
     f_num_cr.push(mut b_num_cr, "a\r")
     f_num_cr.push_u64(mut b_num_cr, 12u64)
     f_num_cr.finish(mut b_num_cr)
-    assert b_num_cr.finish() == datastar.patch_elements_str("a\r12", selector: "#n", mode: .Inner)
+    assert b_num_cr.into_str_lossy() == datastar.patch_elements_str("a\r12", selector: "#n", mode: .Inner)
 
     // Interleaved push and push_escaped across \r\n boundaries
-    let b_mix1 = std.text.Builder.new()
+    let b_mix1 = std.bytes.Bytes.new()
     let f_mix1 = datastar.begin_patch_elements(mut b_mix1, selector: "#m", mode: .Inner)
     f_mix1.push(mut b_mix1, "a\r")
     f_mix1.push_escaped(mut b_mix1, "\n<b>")
     f_mix1.finish(mut b_mix1)
-    assert b_mix1.finish() == datastar.patch_elements_str("a\r\n&lt;b&gt;", selector: "#m", mode: .Inner)
+    assert b_mix1.into_str_lossy() == datastar.patch_elements_str("a\r\n&lt;b&gt;", selector: "#m", mode: .Inner)
 
-    let b_mix2 = std.text.Builder.new()
+    let b_mix2 = std.bytes.Bytes.new()
     let f_mix2 = datastar.begin_patch_elements(mut b_mix2, selector: "#m", mode: .Inner)
     f_mix2.push_escaped(mut b_mix2, "a\r")
     f_mix2.push(mut b_mix2, "\nb")
     f_mix2.finish(mut b_mix2)
-    assert b_mix2.finish() == datastar.patch_elements_str("a\r\nb", selector: "#m", mode: .Inner)
+    assert b_mix2.into_str_lossy() == datastar.patch_elements_str("a\r\nb", selector: "#m", mode: .Inner)
 
     // push_escaped parity against push(esc_html(s)) across splits
     let raw_text = "<a \"q\" 'é'>&1\r\nline2\rline3\n"
-    let b_ref = std.text.Builder.new()
+    let b_ref = std.bytes.Bytes.new()
     let f_ref = datastar.begin_patch_elements(mut b_ref, selector: "#out", mode: .Inner)
     f_ref.push(mut b_ref, datastar.esc_html(raw_text))
     f_ref.finish(mut b_ref)
-    let ref_wire = b_ref.finish()
+    let ref_wire = b_ref.into_str_lossy()
 
     let rn = raw_text.len()
     for k in 0..=rn {
         if !raw_text.is_char_boundary(k) { continue }
-        let be = std.text.Builder.new()
+        let be = std.bytes.Bytes.new()
         let fe = datastar.begin_patch_elements(mut be, selector: "#out", mode: .Inner)
         fe.push_escaped(mut be, raw_text[0..k])
         fe.push_escaped(mut be, "")
         fe.push_escaped(mut be, raw_text[k..rn])
         fe.finish(mut be)
-        assert be.finish() == ref_wire
+        assert be.into_str_lossy() == ref_wire
     }
 
     // errdefer abort on error exit
-    let b_err = std.text.Builder.new()
+    let b_err = std.bytes.Bytes.new()
     let failed: Option<()> = try { write_frame_may_fail(mut b_err, true)? }
     assert failed is .None
     write_frame_may_fail(mut b_err, false)?
@@ -521,26 +521,26 @@ test "fail-fast validators across both layers" {
     assert bad_vt_sel is .None
 
     // Direct Layer 1 try_* functions (valid and failing paths)
-    let tl_ok = std.text.Builder.new()
+    let tl_ok = std.bytes.Bytes.new()
     datastar.try_patch_elements(mut tl_ok, "<div id=\"a\">ok</div>")?
     let tl_sel = datastar.Selector.by_id("a")?
     datastar.try_remove_elements(mut tl_ok, tl_sel)
     datastar.try_patch_signals(mut tl_ok, "{\"ok\":true}")?
     datastar.try_execute_script(mut tl_ok, "void 0")?
-    let tl_out = tl_ok.finish()
+    let tl_out = tl_ok.into_str_lossy()
     assert tl_out.contains("elements <div id=\"a\">ok</div>")
     assert tl_out.contains("selector #a\ndata: mode remove")
     assert tl_out.contains("signals {\"ok\":true}")
     assert tl_out.contains("void 0</script>")
 
-    let tl_bad = std.text.Builder.new()
+    let tl_bad = std.bytes.Bytes.new()
     let e_el: Option<()> = try { datastar.try_patch_elements(mut tl_bad, "<div>no-id</div>")? }
     assert e_el is .None
     let e_sig: Option<()> = try { datastar.try_patch_signals(mut tl_bad, "[1]")? }
     assert e_sig is .None
     let e_js: Option<()> = try { datastar.try_execute_script(mut tl_bad, "   ")? }
     assert e_js is .None
-    assert tl_bad.finish().is_empty()
+    assert tl_bad.into_str_lossy().is_empty()
 
     // Signals validation
     let bad_sig_null: Option<str> = try { datastar.try_patch_signals_str("null")? }
@@ -557,9 +557,9 @@ test "fail-fast validators across both layers" {
     assert bad_dup is .None
     let bad_empty_js: Option<str> = try { datastar.try_execute_script_str("   ")? }
     assert bad_empty_js is .None
-    let b5 = std.text.Builder.new()
+    let b5 = std.bytes.Bytes.new()
     datastar.execute_script(mut b5, "x()", attributes: [("data-x", "a\"b")])
-    assert b5.finish().contains("data-x=\"a&quot;b\"")
+    assert b5.into_str_lossy().contains("data-x=\"a&quot;b\"")
 
     // JSON helpers
     assert datastar.is_valid_json("{\"a\":1}\n  ")
@@ -622,7 +622,7 @@ test "error formatting and SignalName/ElementId/Selector validation" {
 }
 
 test "linear ElementsFrame boxes and unboxes via std.Box.into_inner" {
-    let buf = std.text.Builder.new()
+    let buf = std.bytes.Bytes.new()
     let frame = datastar.begin_patch_elements(mut buf, datastar.PatchElementsOptions {
         selector: "#boxed",
         mode: .Inner,
@@ -633,6 +633,53 @@ test "linear ElementsFrame boxes and unboxes via std.Box.into_inner" {
     let unboxed = std.Box.into_inner(move moved_box)
     unboxed.push(mut buf, "<span>ok</span>")
     unboxed.finish(mut buf)
-    let wire = buf.finish()
+    let wire = buf.into_str_lossy()
     assert wire == "event: datastar-patch-elements\ndata: selector #boxed\ndata: mode inner\ndata: elements <span>ok</span>\n\n"
+}
+
+test "v0.12 zero-copy [u8] inbound/outbound, SseEvent.write, and std.json.push_str_bytes" {
+    // 1. SseEvent.write streams directly into Bytes matching *_str byte-for-byte
+    let evs: Vec<datastar.SseEvent> = []
+    evs.push(datastar.patch_elements_event("<div id=\"x\">hi</div>"))
+    evs.push(datastar.patch_signals_event("{\"ok\":true}", only_if_missing: true))
+    evs.push(datastar.remove_elements_event("#old"))
+    let stream = std.bytes.Bytes.new()
+    for ev in evs {
+        ev.write(mut stream)
+    }
+    let expected_stream = "${datastar.patch_elements_str("<div id=\"x\">hi</div>")}${datastar.patch_signals_str("{\"ok\":true}", only_if_missing: true)}${datastar.remove_elements_str("#old")}"
+    assert stream.into_str_lossy() == expected_stream
+
+    // 2. ElementsFrame.push and push_escaped accept raw [u8] slices directly
+    let raw_tag = std.bytes.Bytes.new()
+    raw_tag.push_str("<li>")
+    let raw_cell = std.bytes.Bytes.new()
+    raw_cell.push_str("a<b>&c\r\n")
+    let fb = std.bytes.Bytes.new()
+    let f = datastar.begin_patch_elements(mut fb, selector: "#list", mode: .Inner)
+    f.push(mut fb, raw_tag.view_of())
+    f.push_escaped(mut fb, raw_cell.view_of())
+    f.push(mut fb, b"</li>")
+    f.finish(mut fb)
+    assert fb.into_str_lossy() == datastar.patch_elements_str("<li>a&lt;b&gt;&amp;c\r\n</li>", selector: "#list", mode: .Inner)
+
+    // 3. Inbound query_param, JSON validators, and read_signals* accept raw [u8] directly
+    assert datastar.query_param(b"?foo=1&datastar=%7B%22k%22%3A2%7D", "datastar") is .Some("{\"k\":2}")
+    assert datastar.is_valid_json(b"{\"a\":1}\n")
+    assert datastar.is_json_object(b"{\"a\":1}")
+    assert !datastar.is_json_object(b"[1]")
+    assert datastar.read_signals_raw("GET", b"datastar=%7B%22k%22%3A3%7D", b"") == "{\"k\":3}"
+    assert datastar.read_signals_json("POST", b"", b"{\"k\":4}")? == "{\"k\":4}"
+    let sig_post = datastar.read_signals<SampleSignals>("POST", b"", b"{\"count\":11,\"name\":\"bytes\",\"active\":true}")?
+    assert sig_post.count == 11
+    assert sig_post.name == "bytes"
+    assert sig_post.active
+    let blank_body: Option<SampleSignals> = try { datastar.read_signals<SampleSignals>("POST", b"", b"   \n\t")? }
+    assert blank_body is .None
+
+    // 4. remove_signals delegates key escaping to std.json.push_str_bytes (quotes + control chars)
+    let rem_ctrl = datastar.remove_signals_str(["a\nb.c\td\"e\\f"])
+    assert rem_ctrl == "event: datastar-patch-signals\ndata: signals {\"a\\nb\":{\"c\\td\\\"e\\\\f\":null}}\n\n"
+    let key_vec: Vec<str> = ["one", "two.alpha"]
+    assert datastar.remove_signals_str(key_vec) == "event: datastar-patch-signals\ndata: signals {\"one\":null,\"two\":{\"alpha\":null}}\n\n"
 }

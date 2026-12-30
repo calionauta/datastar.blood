@@ -18,12 +18,8 @@ priv fn slice_eq_bytes(a: [u8], start: u64, end: u64, target: [u8]) -> bool {
     true
 }
 
-/// Decode a URL-encoded query component (`%XX` and `+` -> space).
-pub fn url_decode(s: str) -> str {
-    let probe: [u8] = s
+priv fn decode_percent_into(mut out: std.bytes.Bytes, probe: [u8]) {
     let n = probe.len()
-    if std.bytes.find_byte2(probe, 0u64, n, '%', '+') == n { return s.clone() }
-    let out = std.bytes.Bytes.new()
     let i: u64 = 0
     while i < n {
         let b = probe[i]
@@ -46,31 +42,48 @@ pub fn url_decode(s: str) -> str {
             i += 1
         }
     }
-    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn url_decode_bytes(probe: [u8]) -> str {
+    let n = probe.len()
+    if std.bytes.find_byte2(probe, 0u64, n, '%', '+') == n {
+        return std.text.from_utf8_lossy(probe)
+    }
+    let out = std.bytes.Bytes.with_capacity(n)
+    decode_percent_into(mut out, probe)
+    out.into_str_lossy()
+}
+
+/// Decode a URL-encoded query component (`%XX` and `+` -> space).
+pub fn url_decode(s: str) -> str {
+    let probe: [u8] = s
+    let n = probe.len()
+    if std.bytes.find_byte2(probe, 0u64, n, '%', '+') == n { return s.clone() }
+    let out = std.bytes.Bytes.with_capacity(n)
+    decode_percent_into(mut out, probe)
+    out.into_str_lossy()
 }
 
 priv fn key_matches(bytes: [u8], start: u64, eq: u64, key_bytes: [u8], key: str) -> bool {
     if std.bytes.find_byte2(bytes, start, eq, '%', '+') == eq {
         return slice_eq_bytes(bytes, start, eq, key_bytes)
     }
-    let decoded_key = url_decode(std.text.from_utf8_lossy(bytes[start..eq]))
-    decoded_key == key
+    url_decode_bytes(bytes[start..eq]) == key
 }
 
-/// Look up and URL-decode a single query parameter from a raw query string.
+/// Look up and URL-decode a single query parameter from a raw query byte slice or `str`.
 /// Linear SIMD byte scan: zero allocations for non-matching unencoded keys.
-pub fn query_param(query: str, key: str) -> Option<str> {
-    let qb: [u8] = query
-    let n = qb.len()
-    let i: u64 = if n > 0 && qb[0] == '?' { 1u64 } else { 0u64 }
+pub fn query_param(query: [u8], key: str) -> Option<str> {
+    let n = query.len()
+    let i: u64 = if n > 0 && query[0] == '?' { 1u64 } else { 0u64 }
     if i >= n { return .None }
     let kb: [u8] = key
     while i < n {
-        let seg_end = std.bytes.find_byte(qb, i, n, '&')
+        let seg_end = std.bytes.find_byte(query, i, n, '&')
         if seg_end > i {
-            let eq = std.bytes.find_byte(qb, i, seg_end, '=')
-            if eq < seg_end && key_matches(qb, i, eq, kb, key) {
-                return .Some(url_decode(std.text.from_utf8_lossy(qb[(eq + 1)..seg_end])))
+            let eq = std.bytes.find_byte(query, i, seg_end, '=')
+            if eq < seg_end && key_matches(query, i, eq, kb, key) {
+                return .Some(url_decode_bytes(query[(eq + 1)..seg_end]))
             }
         }
         i = seg_end + 1
@@ -96,9 +109,13 @@ priv fn trailing_ws_only(src: [u8], from: u64) -> bool {
     true
 }
 
+priv fn is_ascii_ws_only(src: [u8]) -> bool {
+    trailing_ws_only(src, 0u64)
+}
+
 /// Validate that `s` is exactly one well-formed JSON value (trailing whitespace allowed).
 /// Pure cursor pass: no tree or pretty-printed copy is allocated.
-pub fn is_valid_json(s: str) -> bool {
+pub fn is_valid_json(s: [u8]) -> bool {
     let c = std.json.Cursor.new(s)
     try {
         let k = c.kind()?
@@ -113,7 +130,7 @@ pub fn is_valid_json(s: str) -> bool {
 }
 
 /// Validate that `s` is exactly one JSON object (`{...}`), nothing else.
-pub fn is_json_object(s: str) -> bool {
+pub fn is_json_object(s: [u8]) -> bool {
     let c = std.json.Cursor.new(s)
     try {
         let k = c.kind()?
@@ -128,40 +145,63 @@ pub fn is_json_object(s: str) -> bool {
     }
 }
 
+priv fn is_query_signal_method(method: str) -> bool {
+    let m = ascii_upper(method.trim())
+    m == "GET" || m == "DELETE" || m == "HEAD"
+}
+
 /// Extract raw Datastar signal JSON string without validating it:
 /// - `GET`, `DELETE`, `HEAD`: URL-decoded `datastar` query parameter
 /// - `POST`, `PUT`, `PATCH`, `QUERY`, etc.: request body
-pub fn read_signals_raw(method: str, query: str, body: str) -> str {
-    let m = ascii_upper(method.trim())
-    if m == "GET" || m == "DELETE" || m == "HEAD" {
+pub fn read_signals_raw(method: str, query: [u8], body: [u8]) -> str {
+    if is_query_signal_method(method) {
         query_param(query, DATASTAR_KEY) ?? ""
     } else {
-        body.clone()
+        std.text.from_utf8_lossy(body)
     }
 }
 
 /// Extract and validate incoming Datastar signals as JSON per SDK ADR.
 /// Fails with `DatastarError.missing_signals` when empty, or `DatastarError.invalid_json` on malformed JSON.
-pub fn read_signals_json(method: str, query: str, body: str) -> str fails { DatastarError } {
-    let raw = read_signals_raw(method, query, body)
-    if raw.trim().is_empty() {
+pub fn read_signals_json(method: str, query: [u8], body: [u8]) -> str fails { DatastarError } {
+    if is_query_signal_method(method) {
+        let raw = query_param(query, DATASTAR_KEY) ?? ""
+        if raw.trim().is_empty() {
+            fail DatastarError.missing_signals("missing Datastar signals payload")
+        }
+        if !is_valid_json(raw) {
+            fail DatastarError.invalid_json("invalid Datastar signals JSON")
+        }
+        return raw
+    }
+    if is_ascii_ws_only(body) {
         fail DatastarError.missing_signals("missing Datastar signals payload")
     }
-    if !is_valid_json(raw) {
+    if !is_valid_json(body) {
         fail DatastarError.invalid_json("invalid Datastar signals JSON")
     }
-    raw
+    std.text.from_utf8_lossy(body)
 }
 
 /// Extract and decode incoming Datastar signals directly into any `@derive(std.Json)` type.
-/// Parses JSON in a single pass (fails fast with `MISSING_SIGNALS` or `INVALID_JSON`).
-pub fn read_signals<T: std.Json>(method: str, query: str, body: str) -> T fails { DatastarError } {
-    let raw = read_signals_raw(method, query, body)
-    if raw.trim().is_empty() {
+/// Parses JSON in a single pass with zero intermediate body `str` copy on POST/PUT/PATCH.
+pub fn read_signals<T: std.Json>(method: str, query: [u8], body: [u8]) -> T fails { DatastarError } {
+    if is_query_signal_method(method) {
+        let raw = query_param(query, DATASTAR_KEY) ?? ""
+        if raw.trim().is_empty() {
+            fail DatastarError.missing_signals("missing Datastar signals payload")
+        }
+        return try {
+            std.json.decode_bytes<T>(raw)?
+        } catch {
+            _ => fail DatastarError.invalid_json("failed to decode Datastar signals into target type")
+        }
+    }
+    if is_ascii_ws_only(body) {
         fail DatastarError.missing_signals("missing Datastar signals payload")
     }
     try {
-        std.json.decode<T>(raw)?
+        std.json.decode_bytes<T>(body)?
     } catch {
         _ => fail DatastarError.invalid_json("failed to decode Datastar signals into target type")
     }

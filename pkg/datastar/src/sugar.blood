@@ -48,10 +48,10 @@ pub fn esc_html(s: str) -> str {
     let n = bytes.len()
     let i = std.bytes.find_stop_nibble(bytes, 0u64, n, HTML_ESC_LO, HTML_ESC_HI)
     if i == n { return s.clone() }
-    let out = std.text.Builder.new()
+    let out = std.bytes.Bytes.new()
     let span: u64 = 0
     while i < n {
-        if i > span { out.push_utf8_lossy(bytes[span..i]) }
+        if i > span { out.push_bytes(bytes[span..i]) }
         match bytes[i] {
             '&' => out.push_str("&amp;")
             '<' => out.push_str("&lt;")
@@ -62,8 +62,8 @@ pub fn esc_html(s: str) -> str {
         span = i + 1
         i = std.bytes.find_stop_nibble(bytes, span, n, HTML_ESC_LO, HTML_ESC_HI)
     }
-    if n > span { out.push_utf8_lossy(bytes[span..n]) }
-    out.finish()
+    if n > span { out.push_bytes(bytes[span..n]) }
+    out.into_str_lossy()
 }
 
 /// Returns true iff `path` is a safe same-origin relative path (single leading `/`,
@@ -83,10 +83,10 @@ pub fn escape_js_single(s: str) -> str {
     let n = bytes.len()
     let i = std.bytes.find_stop_nibble(bytes, 0u64, n, JS_ESC_LO, JS_ESC_HI)
     if i == n { return s.clone() }
-    let b = std.text.Builder.new()
+    let b = std.bytes.Bytes.new()
     let span: u64 = 0
     while i < n {
-        if i > span { b.push_utf8_lossy(bytes[span..i]) }
+        if i > span { b.push_bytes(bytes[span..i]) }
         match bytes[i] {
             '\\' => b.push_str("\\\\")
             '\'' => b.push_str("\\'")
@@ -96,11 +96,15 @@ pub fn escape_js_single(s: str) -> str {
         span = i + 1
         i = std.bytes.find_stop_nibble(bytes, span, n, JS_ESC_LO, JS_ESC_HI)
     }
-    if n > span { b.push_utf8_lossy(bytes[span..n]) }
-    b.finish()
+    if n > span { b.push_bytes(bytes[span..n]) }
+    b.into_str_lossy()
 }
 
-priv fn push_js_single_in_script_into(mut buf: std.text.Builder, bytes: [u8]) {
+priv fn push_bool_bytes(mut buf: std.bytes.Bytes, v: bool) {
+    buf.push_str(if v { "true" } else { "false" })
+}
+
+priv fn push_js_single_in_script_into(mut buf: std.bytes.Bytes, bytes: [u8]) {
     let n = bytes.len()
     let span: u64 = 0
     let i = std.bytes.find_stop_nibble(bytes, 0u64, n, JS_SCRIPT_ESC_LO, JS_SCRIPT_ESC_HI)
@@ -109,7 +113,7 @@ priv fn push_js_single_in_script_into(mut buf: std.text.Builder, bytes: [u8]) {
         if c == '<' {
             span = push_lt_or_close_script(mut buf, bytes, span, i)
         } else {
-            if i > span { buf.push_utf8_lossy(bytes[span..i]) }
+            if i > span { buf.push_bytes(bytes[span..i]) }
             match c {
                 '\\' => buf.push_str("\\\\")
                 '\'' => buf.push_str("\\'")
@@ -120,22 +124,22 @@ priv fn push_js_single_in_script_into(mut buf: std.text.Builder, bytes: [u8]) {
         }
         i = std.bytes.find_stop_nibble(bytes, span, n, JS_SCRIPT_ESC_LO, JS_SCRIPT_ESC_HI)
     }
-    if n > span { buf.push_utf8_lossy(bytes[span..n]) }
+    if n > span { buf.push_bytes(bytes[span..n]) }
 }
 
-priv fn push_auto_script_prefix(mut buf: std.text.Builder, event_id: str, retry_ms: i64) {
+priv fn push_auto_script_prefix(mut buf: std.bytes.Bytes, event_id: str, retry_ms: i64) {
     push_sse_header(mut buf, "datastar-patch-elements", event_id, retry_ms)
     buf.push_str("data: selector body\ndata: mode append\ndata: elements <script data-effect=\"el.remove()\">")
 }
 
-priv fn push_auto_script_suffix(mut buf: std.text.Builder) {
+priv fn push_auto_script_suffix(mut buf: std.bytes.Bytes) {
     buf.push_str("</script>\n\n")
 }
 
 // Layer 1 direct-buffer zero-alloc sugar writers
 
 /// Emit a `<script>` event redirecting `window.location` directly into `buf`.
-pub fn redirect(mut buf: std.text.Builder, url: str) {
+pub fn redirect(mut buf: std.bytes.Bytes, url: str) {
     push_auto_script_prefix(mut buf, "", DEFAULT_RETRY_DURATION_MS)
     buf.push_str("setTimeout(() => { window.location = '")
     push_js_single_in_script_into(mut buf, url)
@@ -144,7 +148,7 @@ pub fn redirect(mut buf: std.text.Builder, url: str) {
 }
 
 /// Emit a `<script>` event redirecting to a safe local path (falling back to `/`).
-pub fn redirect_local(mut buf: std.text.Builder, path: str) {
+pub fn redirect_local(mut buf: std.bytes.Bytes, path: str) {
     push_auto_script_prefix(mut buf, "", DEFAULT_RETRY_DURATION_MS)
     buf.push_str("setTimeout(() => { window.location.assign('")
     if is_local_path(path) {
@@ -157,7 +161,7 @@ pub fn redirect_local(mut buf: std.text.Builder, path: str) {
 }
 
 /// Strict same-origin redirect: fails with `INVALID_REDIRECT` when `path` is unsafe.
-pub fn try_redirect_local(mut buf: std.text.Builder, path: str) fails { DatastarError } {
+pub fn try_redirect_local(mut buf: std.bytes.Bytes, path: str) fails { DatastarError } {
     if !is_local_path(path) {
         fail DatastarError.invalid_redirect("redirect target '$path' is not a safe local path")
     }
@@ -165,7 +169,7 @@ pub fn try_redirect_local(mut buf: std.text.Builder, path: str) fails { Datastar
 }
 
 /// Emit a `<script>` event calling `window.history.replaceState` directly into `buf`.
-pub fn replace_url(mut buf: std.text.Builder, url: str) {
+pub fn replace_url(mut buf: std.bytes.Bytes, url: str) {
     push_auto_script_prefix(mut buf, "", DEFAULT_RETRY_DURATION_MS)
     buf.push_str("window.history.replaceState({}, '', '")
     push_js_single_in_script_into(mut buf, url)
@@ -174,7 +178,7 @@ pub fn replace_url(mut buf: std.text.Builder, url: str) {
 }
 
 /// Emit a `<script>` event calling `console.log` directly into `buf`.
-pub fn console_log(mut buf: std.text.Builder, msg: str) {
+pub fn console_log(mut buf: std.bytes.Bytes, msg: str) {
     push_auto_script_prefix(mut buf, "", DEFAULT_RETRY_DURATION_MS)
     buf.push_str("console.log('")
     push_js_single_in_script_into(mut buf, msg)
@@ -183,7 +187,7 @@ pub fn console_log(mut buf: std.text.Builder, msg: str) {
 }
 
 /// Emit a `<script>` event calling `console.error` directly into `buf`.
-pub fn console_error(mut buf: std.text.Builder, msg: str) {
+pub fn console_error(mut buf: std.bytes.Bytes, msg: str) {
     push_auto_script_prefix(mut buf, "", DEFAULT_RETRY_DURATION_MS)
     buf.push_str("console.error('")
     push_js_single_in_script_into(mut buf, msg)
@@ -193,7 +197,7 @@ pub fn console_error(mut buf: std.text.Builder, msg: str) {
 
 /// Emit a `<script>` event dispatching a `CustomEvent` directly into `buf`.
 pub fn dispatch_custom_event(
-    mut buf: std.text.Builder,
+    mut buf: std.bytes.Bytes,
     event_name: str,
     detail_json: str,
     options: DispatchCustomEventOptions = DispatchCustomEventOptions {},
@@ -209,11 +213,11 @@ pub fn dispatch_custom_event(
     }
     push_js_single_in_script_into(mut buf, event_name)
     buf.push_str("', {bubbles:")
-    buf.push_bool(options.bubbles)
+    push_bool_bytes(mut buf, options.bubbles)
     buf.push_str(",cancelable:")
-    buf.push_bool(options.cancelable)
+    push_bool_bytes(mut buf, options.cancelable)
     buf.push_str(",composed:")
-    buf.push_bool(options.composed)
+    push_bool_bytes(mut buf, options.composed)
     buf.push_str(",detail:")
     let detail = if detail_json.trim().is_empty() { "{}" } else { detail_json }
     let first = false

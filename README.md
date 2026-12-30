@@ -2,12 +2,12 @@
 
 A minimal, zero-dependency, pure-Blood (`deps: []`, `caps: []`) **Datastar v1 SDK** conforming 1:1 to [`starfederation/datastar/sdk/ADR.md`](https://github.com/starfederation/datastar/blob/develop/sdk/ADR.md). Sans-I/O by design, with the MIT **Datastar v1.0.5** bundle (`35,673` bytes) and its BLAKE3 hash/ETag embedded as compile-time constants.
 
-Write plain HTML in loops directly into a `std.text.Builder` or stream straight into an immediate-mode `ElementsFrame` — no DOM tree builder, no wrapper object, no double-buffering.
+Write plain HTML in loops directly into a `std.bytes.Bytes` buffer (matching Blood's `http.Exchange.pull`, `http.ResponseWriter`, `html.escape_*_into`, and `std.json`) or stream straight into an immediate-mode `ElementsFrame` — no DOM tree builder, no wrapper object, no double-buffering.
 
 ## Installation
 
 ```sh
-blood pkg add github:calionauta/datastar.blood@v0.11.2 --name datastar --path pkg/datastar
+blood pkg add github:calionauta/datastar.blood@v0.12.0 --name datastar --path pkg/datastar
 blood pkg lock
 ```
 
@@ -16,7 +16,7 @@ Or in `package.blood`:
 ```blood
 Dep {
     name: "datastar"
-    source: .Git { url: "https://github.com/calionauta/datastar.blood.git", tag: "v0.11.2", path: "pkg/datastar" }
+    source: .Git { url: "https://github.com/calionauta/datastar.blood.git", tag: "v0.12.0", path: "pkg/datastar" }
     caps: []
 }
 ```
@@ -36,35 +36,35 @@ fn serve_js() -> http.Response {
         .with_header("ETag", datastar.DATASTAR_JS_ETAG)
 }
 
-fn handle_increment(method: str, query: str, body: str) -> http.Response {
+fn handle_increment(method: str, query: [u8], body: [u8]) -> http.Response {
     let sig = try { datastar.read_signals<CounterSignals>(method, query, body)? } catch {
         e => return http.Response.text(400, e.format())
     }
     let next = sig.count + 1
-    let buf = std.text.Builder.new()
+    let buf = std.bytes.Bytes.new()
     datastar.patch_elements(mut buf, "<div id=\"counter\">$next</div>")
     datastar.patch_signals_typed(mut buf, CounterSignals { count: next })
-    http.Response.text(200, buf.finish())
+    http.Response.bytes(200, buf.into_vec())
         .with_content_type(datastar.SSE_CONTENT_TYPE)
         .with_header("Cache-Control", datastar.CACHE_CONTROL_NO_CACHE)
         .with_header("Connection", datastar.CONNECTION_KEEP_ALIVE)
 }
 ```
 
-For single-event wire responses, skip the `Builder` entirely: `datastar.patch_elements_str("<div id=\"counter\">$next</div>")`.
+Pass `req.query()` and `req.body_bytes()` directly into `read_signals*` / `query_param` with zero copy on `POST`/`PUT`/`PATCH` (and `str` auto-borrows to `[u8]` too). For single-event wire responses, skip the buffer entirely: `datastar.patch_elements_str("<div id=\"counter\">$next</div>")`.
 
-For multi-chunk streaming directly into `buf` with zero intermediate HTML string (for example, a table loop with escaped cell text):
+For immediate-mode streaming straight into an HTTP server response buffer (such as `http.Exchange.pull(_meta, _flight, mut out: std.bytes.Bytes)`) with zero intermediate HTML string:
 
 ```blood
-fn render_rows(mut buf: std.text.Builder, rows: Vec<str>) fails { datastar.DatastarError } {
-    let f = datastar.begin_patch_elements(mut buf, selector: "#rows", mode: .Inner)
+fn render_rows(mut out: std.bytes.Bytes, rows: Vec<str>) fails { datastar.DatastarError } {
+    let f = datastar.begin_patch_elements(mut out, selector: "#rows", mode: .Inner)
     errdefer f.abort()
     for row in rows {
-        f.push(mut buf, "<li>")
-        f.push_escaped(mut buf, row)
-        f.push(mut buf, "</li>")
+        f.push(mut out, "<li>")
+        f.push_escaped(mut out, row) // accepts str or [u8] directly
+        f.push(mut out, "</li>")
     }
-    f.finish(mut buf)
+    f.finish(mut out)
 }
 ```
 
@@ -72,20 +72,20 @@ For strict CSP without `'unsafe-eval'`, add `datastar.csp_nonce_attr(nonce)` (or
 
 ## Core API — Two-Layer SSE + Immediate-Mode `ElementsFrame`
 
-Every layer shares zero-copy `[u8]` SIMD helpers (`std.bytes.find_byte*`, `std.bytes.find_stop_nibble`), defaulted `options = ...` parameters supporting Blood struct labels (`selector: "#slot", mode: .Inner`, `only_if_missing: true`), and pure validators (`validate_patch_elements`, `validate_patch_signals`, `validate_execute_script`):
+Every layer shares zero-copy `[u8]` SIMD helpers (`std.bytes.find_byte*`, `std.bytes.find_stop_nibble`), writes `push_bytes` straight into `std.bytes.Bytes` without re-validating UTF-8, uses defaulted `options = ...` parameters supporting Blood struct labels (`selector: "#slot", mode: .Inner`, `only_if_missing: true`), and runs pure validators (`validate_patch_elements`, `validate_patch_signals`, `validate_execute_script`):
 
-1. **Direct buffer writers (zero wrapper, ideal for loops):**
-   `send`, `patch_elements`, `remove_elements`, `remove_element_by_id`, `patch_signals`, `patch_signals_typed<T>`, `remove_signals`, `execute_script`, `retry_ms`, plus zero-alloc sugar helpers (`redirect`, `redirect_local`, `try_redirect_local`, `replace_url`, `console_log`, `console_error`, `dispatch_custom_event`) and fail-fast `try_*` variants.
+1. **Direct `std.bytes.Bytes` writers (zero wrapper, composes with `http.Exchange.pull`, `html.escape_*_into`, and `std.json`):**
+   `send`, `patch_elements`, `remove_elements`, `remove_element_by_id`, `patch_signals`, `patch_signals_typed<T>`, `remove_signals` (taking borrowed `[str]` slices and using `std.json.push_str_bytes`), `execute_script`, `retry_ms`, plus zero-alloc sugar helpers (`redirect`, `redirect_local`, `try_redirect_local`, `replace_url`, `console_log`, `console_error`, `dispatch_custom_event`) and fail-fast `try_*` variants.
 2. **Stateless value builders:**
    - Complete SSE wire text (`-> str`): `*_str`, `try_*_str`, `patch_signals_typed_str<T>`, `remove_signals_str`.
-   - Framework-agnostic `SseEvent { event, id, retry_ms, data }` (for `Vec.push(...)`, `http.SseHub`, or streaming brokers): `*_event`, `try_*_event`, `patch_signals_typed_event<T>`, `remove_signals_event`, and `ev.to_str()` matching `*_str` byte-for-byte.
+   - Framework-agnostic `SseEvent { event, id, retry_ms, data }` (for `Vec.push(...)`, `http.SseHub`, or streaming brokers): `*_event`, `try_*_event`, `patch_signals_typed_event<T>`, `remove_signals_event`, `ev.write(mut buf)` (flush directly into `std.bytes.Bytes`), and `ev.to_str()` matching `*_str` byte-for-byte.
 3. **Immediate-mode `linear struct ElementsFrame`:**
-   `begin_patch_elements(mut buf, ...)` (wire SSE) and `begin_patch_elements_data(mut buf, ...)` (data-only for `SseEvent.data`) return a linear frame token guaranteeing every opened frame ends with `.finish(mut buf)` or `.abort()` (with `errdefer f.abort()`). `.push` splits `\r\n`, `\n`, and `\r` across chunk boundaries (WHATWG EventSource compliant); `.push_escaped` HTML-escapes and SSE-frames in a single SIMD pass; `.push_u64` / `.push_i64` stream integers directly without allocating; `mode: .Remove` suppresses chunk output.
+   `begin_patch_elements(mut buf, ...)` (wire SSE) and `begin_patch_elements_data(mut buf, ...)` (data-only for `SseEvent.data`) return a linear frame token guaranteeing every opened frame ends with `.finish(mut buf)` or `.abort()` (with `errdefer f.abort()`). `.push` and `.push_escaped` accept `[u8]` or `str` directly; `.push` splits `\r\n`, `\n`, and `\r` across chunk boundaries (WHATWG EventSource compliant); `.push_escaped` HTML-escapes and SSE-frames in a single SIMD pass; `.push_u64` / `.push_i64` stream integers directly without allocating; `mode: .Remove` suppresses chunk output.
 
 ### Signals, Validation & `@derive(datastar.Signals)`
 
-- `read_signals_raw`, `read_signals_json`, `read_signals<T: std.Json>` (single-pass decode; `GET`/`DELETE`/`HEAD` query param `datastar` via linear SIMD scan in `query_param`, `POST`/`PUT`/`PATCH` request body).
-- `is_valid_json`, `is_json_object` (zero-copy `std.json.Cursor` validators).
+- `read_signals_raw`, `read_signals_json`, `read_signals<T: std.Json>` (accept `[u8]` or `str`; `GET`/`DELETE`/`HEAD` query param `datastar` via linear SIMD scan in `query_param`, `POST`/`PUT`/`PATCH` decoded directly via `std.json.decode_bytes<T>` with zero intermediate `str` copy).
+- `is_valid_json`, `is_json_object` (zero-copy `std.json.Cursor` validators over `[u8]` or `str`).
 - `is_datastar_request_header` (case-insensitive check for `Datastar-Request: true`).
 - `signals_from<T: std.Json>` / `signals_if_missing_from<T: std.Json>` emit `data-signals` / `data-signals__ifmissing` directly from a typed struct.
 - `@derive(datastar.Signals)` generates a companion `TypeName.Signals` struct holding one `datastar.SignalName` field per struct field (`refs.count.as_str()`, `refs.count.ref_expr()`), turning mistyped signal names into compile errors.
@@ -106,22 +106,25 @@ Every layer shares zero-copy `[u8]` SIMD helpers (`std.bytes.find_byte*`, `std.b
 
 Measured on this Linux `x86_64` host (`blood 0.0.28`, `blood bench --samples 30`, median ns/iter, lower is better):
 
-| Benchmark | v0.10.1 (`0.0.28`) | v0.11.1 (`0.0.28`) | Change |
+| Benchmark | v0.11.2 (`Builder`) | v0.12.0 (`Bytes`) | Change |
 | --- | ---: | ---: | --- |
-| `bench_esc_html` (SIMD fast-path) | 53.97 | 20.05 | **2.69× faster** (`-63%`) |
-| `bench_query_param` (SIMD byte scan) | 494.1 | 299.4 | **1.65× faster** (`-39%`) |
-| `bench_patch_elements_loop100` | 9864.5 | 6818.3 | **1.45× faster** (`-31%`, **~68 ns/event**) |
-| `bench_patch_elements_event` (`SseEvent` vs `*_sse_event`) | 154.4 | 121.7 | **1.27× faster** (`-21%`) |
-| `bench_try_patch_signals` (direct `Builder`) | 1152.9 | 950.1 | **1.21× faster** (`-18%`) |
-| `bench_patch_elements` (vs `write_patch_elements`) | 200.7 | 168.9 | **1.19× faster** (`-16%`) |
-| `bench_execute_script` (single-pass SIMD + `</`) | 334.5 | 303.4 | **1.10× faster** (`-9%`) |
-| `bench_remove_signals` (SIMD `.` & JSON escapes) | 431.3 | 390.8 | **1.10× faster** (`-9%`) |
-| `bench_patch_elements_str` (vs `SseWriter`) | 207.2 | 191.6 | **1.08× faster** (`-8%`; `129.3` solo, `--samples 40`) |
-| `bench_read_signals_json` (zero-copy `Cursor`) | 805.7 | 753.7 | **1.07× faster** (`-6%`) |
-| `bench_datastar_js` (`pub const`) | 1.98 | 1.94 | `~2 ns` |
-| `bench_datastar_js_etag` (`pub const`) | 1.97 | 1.98 | `~2 ns` |
-| `bench_table100_buffered` (100×5 HTML + escape) | — | 140,364 | buffered `Builder` (`132,845` solo, `1.1 MiB`) |
-| `bench_table100_immediate_frame` (100×5 `ElementsFrame`) | — | 132,008 | **1.06× faster** (`-6%`; `130,480` solo, `1.0 MiB`) |
+| `bench_remove_signals` (`std.json.push_str_bytes`) | 388.2 | 314.9 | **1.23× faster** (`-19%`) |
+| `bench_patch_elements_event` (`Bytes` + `into_str_lossy`) | 121.2 | 101.1 | **1.20× faster** (`-17%`) |
+| `bench_query_param` (single-alloc `[u8]`) | 298.7 | 250.2 | **1.19× faster** (`-16%`) |
+| `bench_table100_buffered` (100×5 HTML + escape) | 141,123 | 115,743 | **1.22× faster** (`-18%`, `1.2 MiB`) |
+| `bench_table100_immediate_frame` (100×5 `ElementsFrame`) | 131,822 | 119,142 | **1.11× faster** (`-10%`, `1.1 MiB`) |
+| `bench_try_patch_signals` (direct `Bytes`) | 937.9 | 906.9 | `1.03×` (`-3%`) |
+| `bench_execute_script` (SIMD `push_bytes` + `</`) | 298.9 | 289.3 | `1.03×` (`-3%`) |
+| `bench_patch_elements` (direct `Bytes`) | 165.9 | 161.8 | `1.03×` (`-2%`) |
+| `bench_read_signals_json` (zero-copy `[u8]` `Cursor`) | 768.6 | 751.7 | `1.02×` (`-2%`) |
+| `bench_patch_elements_str` | 166.1 | 165.8 | unchanged |
+| `bench_esc_html` (SIMD fast-path) | 20.01 | 20.49 | unchanged |
+| `bench_patch_elements_loop100` | 6898.6 | 6992.1 | unchanged (solo, `--samples 40`, `984 KiB`) |
+| `bench_read_signals_typed_post_bytes` (zero-copy `[u8]`) | — | 71.51 | `p95 75.79 ns` |
+| `bench_datastar_js` (`pub const`) | 1.94 | 1.94 | `~2 ns` |
+| `bench_datastar_js_etag` (`pub const`) | 1.95 | 1.94 | `~2 ns` |
+
+*(On `bench_table100_*`, `ElementsFrame` removes the intermediate HTML allocation and consistently uses ~0.1 MiB less peak RSS than buffered: `1.1 MiB` vs `1.2 MiB` in batch, `1.0 MiB` vs `1.1 MiB` solo.)*
 
 ## Official SDK Parity (`starfederation/datastar/sdk/ADR.md`)
 
@@ -149,7 +152,7 @@ Measured on this Linux `x86_64` host (`blood 0.0.28`, `blood bench --samples 30`
 ```blood
 // In your HTTP server package (not pkg/datastar):
 let compressed = brotli.compress_with(
-    std.bytes.of_str(datastar.DATASTAR_JS).view_of(),
+    datastar.DATASTAR_JS,
     brotli.EncodeOptions { quality: 5, window_log: 22 },
 )?
 // Return with Content-Encoding: br, Vary: Accept-Encoding, and ETag: datastar.DATASTAR_JS_ETAG
@@ -157,11 +160,11 @@ let compressed = brotli.compress_with(
 
 ## Optional Workspace Packages & Companion Repos
 
-The core SDK (`pkg/datastar`) stays minimal (`~2,060` lines of non-test/non-bundle code, `160` `pub` items). Optional tooling lives separately so production builds only compile what they use:
+The core SDK (`pkg/datastar`) stays minimal (`~1,960` lines of non-test/non-bundle/non-bench code, `161` `pub` items). Optional tooling lives separately so production builds only compile what they use:
 
 - **[`pkg/lint`](pkg/lint/README.md) (`datastar.lint`)** — test-time HTML/SSE/cross-reference linter (31 rules, suppression policy, JSON + agent help). Add to `test_deps` with `--path pkg/lint --test` for zero production compile cost.
 - **[`pkg/sugar`](pkg/sugar/README.md) (`datastar.sugar`)** — optional ADR "Sugar Extensions" emitting standard `data-init`/`data-effect`/Web API patterns for the MIT bundle. For first-class reactive attributes with full semantics, consider supporting Star Federation with [Datastar Pro](https://data-star.dev/pro).
-- **[`calionauta/web.blood`](https://github.com/calionauta/web.blood)** — zero-dep bridge package (`v0.3.1`) providing only `web.assets` (in-memory BLAKE3 `AssetManifest`, HTML/CSS asset rewriters, and standalone ETag matching). Use Blood's official `html` package (`source: .Blood`, `caps: []`) for escaping/URLs/templates, and `std.Redacted<T>` (or `std.crypto.Secret<T>`) for secrets.
+- **[`calionauta/web.blood`](https://github.com/calionauta/web.blood)** — zero-dep bridge package (`v0.3.2`) providing only `web.assets` (in-memory BLAKE3 `AssetManifest`, HTML/CSS asset rewriters, and standalone ETag matching). Use Blood's official `html` package (`source: .Blood`, `caps: []`) for escaping/URLs/templates, and `std.Redacted<T>` (or `std.crypto.Secret<T>`) for secrets.
 - **[`calionauta/live.blood`](https://github.com/calionauta/live.blood)** — Blood-to-Blood typed full-snapshot live state over SSE for `ui.web` Wasm clients (`js/live.js`).
 
 ## Tests
@@ -170,7 +173,7 @@ The core SDK (`pkg/datastar`) stays minimal (`~2,060` lines of non-test/non-bund
 blood check && blood test && blood lint && bandage --fail-on warn
 ```
 
-Covers all **20 official Datastar SDK ADR golden conformance vectors**, direct `Builder` writers (including a 100-item plain HTML loop and Layer 1 `try_*` validators), `SseEvent.to_str()` byte-for-byte parity (including manual sanitization), immediate-mode `ElementsFrame` across every UTF-8 split index (including `\r\n`, standalone `\r`, leading/trailing `\n`, empty chunks, `mode: .Remove`, `push_escaped`, `push_u64`/`push_i64`, interleaved `push`/`push_escaped`, and `errdefer f.abort()`), script-breakout/newline guards on all JS sugar helpers, precomputed BLAKE3 constants, `@derive(datastar.Signals)`, `query_param` edge cases, `pkg/lint` rules (including `html.Url.parse` guidance), and `pkg/sugar` lint-clean output under `strict_pro: true`.
+Covers all **20 official Datastar SDK ADR golden conformance vectors**, direct `std.bytes.Bytes` writers (including a 100-item plain HTML loop and Layer 1 `try_*` validators), `SseEvent.write(mut buf)` / `SseEvent.to_str()` byte-for-byte parity (including manual sanitization), immediate-mode `ElementsFrame` across raw `[u8]` slices and every UTF-8 split index (including `\r\n`, standalone `\r`, leading/trailing `\n`, empty chunks, `mode: .Remove`, `push_escaped`, `push_u64`/`push_i64`, interleaved `push`/`push_escaped`, `std.Box` boxing/unboxing, and `errdefer f.abort()`), zero-copy `[u8]` inbound `query_param` / JSON validators / `read_signals*`, `std.json.push_str_bytes` key escaping, script-breakout/newline guards on all JS sugar helpers, precomputed BLAKE3 constants, `@derive(datastar.Signals)`, `pkg/lint` rules (including `html.Url.parse` guidance), and `pkg/sugar` lint-clean output under `strict_pro: true`.
 
 ## License
 

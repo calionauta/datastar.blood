@@ -74,7 +74,7 @@ pub fn ascii_lower(s: str) -> str {
     for b in probe {
         if b >= 'A' && b <= 'Z' { out.push_byte(b + 32u8) } else { out.push_byte(b) }
     }
-    std.text.from_utf8_lossy(out.view_of())
+    out.into_str_lossy()
 }
 
 /// ASCII uppercase conversion (zero dependencies).
@@ -92,7 +92,7 @@ pub fn ascii_upper(s: str) -> str {
     for b in probe {
         if b >= 'a' && b <= 'z' { out.push_byte(b - 32u8) } else { out.push_byte(b) }
     }
-    std.text.from_utf8_lossy(out.view_of())
+    out.into_str_lossy()
 }
 
 pub fn ElementPatchMode.from_str(s: str) -> Option<ElementPatchMode> {

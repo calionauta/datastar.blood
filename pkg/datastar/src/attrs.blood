@@ -119,9 +119,9 @@ pub fn esc_attr_val(s: str) -> str {
     let n = bytes.len()
     let hit = std.bytes.find_stop_nibble(bytes, 0u64, n, ATTR_ESC_LO, ATTR_ESC_HI)
     if hit == n { return s.clone() }
-    let b = std.text.Builder.new()
+    let b = std.bytes.Bytes.new()
     push_esc_attr_from(mut b, bytes, hit)
-    b.finish()
+    b.into_str_lossy()
 }
 
 /// True when `name` is a safe HTML attribute name (`data-on:click`, `aria-label`, `@x`).
