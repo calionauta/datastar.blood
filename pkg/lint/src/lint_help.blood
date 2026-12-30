@@ -71,7 +71,7 @@ pub fn code_help(code: str) -> str {
         "PATCH_SELECTOR_EMPTY" =>
             "PATCH_SELECTOR_EMPTY: an empty selector was passed. Build selectors with datastar.Selector.parse/by_id so blanks fail early with a clear error."
         "PATCH_SIGNALS_NOT_OBJECT" =>
-            "PATCH_SIGNALS_NOT_OBJECT: datastar-patch-signals requires a JSON object (or RFC 7386 merge patch object). Wrap the payload in {...} or use datastar.write_patch_signals_typed / patch_signals_typed_event."
+            "PATCH_SIGNALS_NOT_OBJECT: datastar-patch-signals requires a JSON object (or RFC 7386 merge patch object). Wrap the payload in {...} or use datastar.patch_signals_typed / patch_signals_typed_str / patch_signals_typed_event."
         "EXECUTE_SCRIPT_EMPTY" =>
             "EXECUTE_SCRIPT_EMPTY: execute_script was called with an empty body. Send a non-empty statement or drop the event."
         "BIND_NO_NAME" =>

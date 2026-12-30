@@ -11,6 +11,8 @@ This is a zero-dependency, pure-Blood (`deps: []`, `caps: []`) workspace impleme
 - Keep `src/bench.blood` in `unloaded` in `pkg/datastar/package.blood` so dependents do not compile benchmark code.
 - Never ship or reference Datastar Pro code. `pkg/sugar` holds small opt-in helpers emitting standard core `data-init`/`data-effect`/Web API patterns; docs should keep a respectful tone and note [Datastar Pro](https://data-star.dev/pro) for first-class reactive attributes.
 - Frontend-agnostic web primitives live in companion repo [`calionauta/web.blood`](https://github.com/calionauta/web.blood); Blood-to-Blood Wasm live state lives in [`calionauta/live.blood`](https://github.com/calionauta/live.blood).
+- **Scope & stdlib first:** Check `blood guide packages`, `std.sig`, and `pkg.sig` before writing helpers — never duplicate official Blood primitives (`html`, `std.Redacted`, `std.enc`, `std.url`, `std.bytes` SIMD), and keep test-only or optional tooling in separate `pkg/*` workspace members (`test_deps`).
+- **Orthogonal, immediate-mode APIs:** Keep one primary verb per operation — let Blood carry the semantics (`mut buf`, defaulted `options = ...` with struct labels, `Vec.push`, `linear` frame tokens) instead of adding single-field wrappers, preset variants, or intermediate trees/buffers that force double passes.
 
 ## Language Convention
 
@@ -18,7 +20,7 @@ This is a zero-dependency, pure-Blood (`deps: []`, `caps: []`) workspace impleme
 
 ## Where Docs Live
 
-- `README.md` — core SDK setup, quickstart, 3-layer SSE API, benchmarks, ADR parity, and links to optional packages / companion repos.
+- `README.md` — core SDK setup, quickstart, 2-layer SSE API + immediate-mode `ElementsFrame`, benchmarks, ADR parity, and links to optional packages / companion repos.
 - `pkg/lint/README.md` — `datastar.lint` setup (`test_deps`), rules, suppression policy, and agent help output.
 - `pkg/sugar/README.md` — `datastar.sugar` setup, helpers table, and Datastar Pro note.
 

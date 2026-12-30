@@ -1,5 +1,17 @@
 namespace datastar
 
+// Matches '&' (0x26), '<' (0x3C), '>' (0x3E), '"' (0x22), '\'' (0x27) with zero false positives.
+priv const HTML_ESC_LO: [u8; 16] = [0u8, 0, 1, 0, 0, 0, 1, 1, 0, 0, 0, 0, 2, 0, 2, 0]
+priv const HTML_ESC_HI: [u8; 16] = [0u8, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+
+// Matches '\' (0x5C), '\'' (0x27), '\n' (0x0A), '\r' (0x0D) with zero false positives.
+priv const JS_ESC_LO: [u8; 16] = [0u8, 0, 0, 0, 0, 0, 0, 1, 0, 0, 4, 0, 2, 4, 0, 0]
+priv const JS_ESC_HI: [u8; 16] = [4u8, 0, 1, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+
+// Matches '\' (0x5C), '\'' (0x27), '\n' (0x0A), '\r' (0x0D), '<' (0x3C) with zero false positives.
+priv const JS_SCRIPT_ESC_LO: [u8; 16] = [0u8, 0, 0, 0, 0, 0, 0, 1, 0, 0, 4, 0, 10, 4, 0, 0]
+priv const JS_SCRIPT_ESC_HI: [u8; 16] = [4u8, 0, 1, 8, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+
 /// Standard SSE response headers per Datastar SDK ADR.
 pub fn sse_headers() -> Vec<(str, str)> {
     [
@@ -32,43 +44,25 @@ pub fn script_headers() -> Vec<(str, str)> {
 /// Escape `&`, `<`, `>`, `"`, and `'` (`&#39;`) for safe HTML text interpolation.
 /// Returns the input untouched when no byte requires escaping.
 pub fn esc_html(s: str) -> str {
-    let raw = std.bytes.of_str(s)
-    let bytes = raw.view_of()
+    let bytes: [u8] = s
     let n = bytes.len()
-    let dirty = false
-    let i: u64 = 0
-    while i < n {
-        let b = bytes[i]
-        if b == '&' || b == '<' || b == '>' || b == '"' || b == '\'' {
-            dirty = true
-            break
-        }
-        i += 1
-    }
-    if !dirty { return s.clone() }
+    let i = std.bytes.find_stop_nibble(bytes, 0u64, n, HTML_ESC_LO, HTML_ESC_HI)
+    if i == n { return s.clone() }
     let out = std.text.Builder.new()
-    i = 0
+    let span: u64 = 0
     while i < n {
-        let b = bytes[i]
-        match b {
+        if i > span { out.push_utf8_lossy(bytes[span..i]) }
+        match bytes[i] {
             '&' => out.push_str("&amp;")
             '<' => out.push_str("&lt;")
             '>' => out.push_str("&gt;")
             '"' => out.push_str("&quot;")
-            '\'' => out.push_str("&#39;")
-            c if c < 128u8 => out.push_byte(c)
-            _ => {
-                let start = i
-                i += 1
-                while i < n && (bytes[i] & 0xc0u8) == 0x80u8 {
-                    i += 1
-                }
-                out.push_utf8_lossy(bytes[start..i])
-                continue
-            }
+            _ => out.push_str("&#39;")
         }
-        i += 1
+        span = i + 1
+        i = std.bytes.find_stop_nibble(bytes, span, n, HTML_ESC_LO, HTML_ESC_HI)
     }
+    if n > span { out.push_utf8_lossy(bytes[span..n]) }
     out.finish()
 }
 
@@ -76,138 +70,161 @@ pub fn esc_html(s: str) -> str {
 /// no `//`, no `\`, and no ASCII control/space/DEL bytes).
 pub fn is_local_path(path: str) -> bool {
     if !path.starts_with("/") || path.starts_with("//") { return false }
-    let raw = std.bytes.of_str(path)
-    for b in raw.view_of() {
+    let bytes: [u8] = path
+    for b in bytes {
         if b == '\\' || b <= ' ' || b >= 127u8 { return false }
     }
     true
 }
 
+/// Escape `\`, `'`, `\n`, and `\r` for a single-quoted JavaScript string literal.
 pub fn escape_js_single(s: str) -> str {
-    let raw = std.bytes.of_str(s)
-    let probe = raw.view_of()
-    let dirty = false
-    let pi: u64 = 0
-    while pi < probe.len() {
-        let c = probe[pi]
-        if c == '\\' || c == '\'' || c == '\n' || c == '\r' { dirty = true; break }
-        pi += 1
-    }
-    if !dirty { return s.clone() }
+    let bytes: [u8] = s
+    let n = bytes.len()
+    let i = std.bytes.find_stop_nibble(bytes, 0u64, n, JS_ESC_LO, JS_ESC_HI)
+    if i == n { return s.clone() }
     let b = std.text.Builder.new()
-    let n = probe.len()
     let span: u64 = 0
-    let i: u64 = 0
     while i < n {
-        let c = probe[i]
-        let esc = match c {
-            '\\' => "\\\\"
-            '\'' => "\\'"
-            '\n' => "\\n"
-            '\r' => "\\r"
-            _ => ""
+        if i > span { b.push_utf8_lossy(bytes[span..i]) }
+        match bytes[i] {
+            '\\' => b.push_str("\\\\")
+            '\'' => b.push_str("\\'")
+            '\n' => b.push_str("\\n")
+            _ => b.push_str("\\r")
         }
-        if !esc.is_empty() {
-            if i > span { b.push_utf8_lossy(probe[span..i]) }
-            b.push_str(esc)
-            span = i + 1
-        }
-        i += 1
+        span = i + 1
+        i = std.bytes.find_stop_nibble(bytes, span, n, JS_ESC_LO, JS_ESC_HI)
     }
-    if n > span { b.push_utf8_lossy(probe[span..n]) }
+    if n > span { b.push_utf8_lossy(bytes[span..n]) }
     b.finish()
 }
 
-// Layer 1 direct-buffer sugar writers
-
-pub fn write_redirect(mut buf: std.text.Builder, url: str) {
-    let escaped = escape_js_single(url)
-    write_execute_script(mut buf, "setTimeout(() => { window.location = '$escaped' })", ExecuteScriptOptions {})
+priv fn push_js_single_in_script_into(mut buf: std.text.Builder, bytes: [u8]) {
+    let n = bytes.len()
+    let span: u64 = 0
+    let i = std.bytes.find_stop_nibble(bytes, 0u64, n, JS_SCRIPT_ESC_LO, JS_SCRIPT_ESC_HI)
+    while i < n {
+        let c = bytes[i]
+        if c == '<' {
+            span = push_lt_or_close_script(mut buf, bytes, span, i)
+        } else {
+            if i > span { buf.push_utf8_lossy(bytes[span..i]) }
+            match c {
+                '\\' => buf.push_str("\\\\")
+                '\'' => buf.push_str("\\'")
+                '\n' => buf.push_str("\\n")
+                _ => buf.push_str("\\r")
+            }
+            span = i + 1
+        }
+        i = std.bytes.find_stop_nibble(bytes, span, n, JS_SCRIPT_ESC_LO, JS_SCRIPT_ESC_HI)
+    }
+    if n > span { buf.push_utf8_lossy(bytes[span..n]) }
 }
 
-pub fn write_redirect_local(mut buf: std.text.Builder, path: str) {
-    let safe_target = if is_local_path(path) { path.clone() } else { "/" }
-    let escaped = escape_js_single(safe_target)
-    write_execute_script(mut buf, "setTimeout(() => { window.location.assign('$escaped') })", ExecuteScriptOptions {})
+priv fn push_auto_script_prefix(mut buf: std.text.Builder, event_id: str, retry_ms: i64) {
+    push_sse_header(mut buf, "datastar-patch-elements", event_id, retry_ms)
+    buf.push_str("data: selector body\ndata: mode append\ndata: elements <script data-effect=\"el.remove()\">")
 }
 
-pub fn write_try_redirect_local(mut buf: std.text.Builder, path: str) fails { DatastarError } {
+priv fn push_auto_script_suffix(mut buf: std.text.Builder) {
+    buf.push_str("</script>\n\n")
+}
+
+// Layer 1 direct-buffer zero-alloc sugar writers
+
+/// Emit a `<script>` event redirecting `window.location` directly into `buf`.
+pub fn redirect(mut buf: std.text.Builder, url: str) {
+    push_auto_script_prefix(mut buf, "", DEFAULT_RETRY_DURATION_MS)
+    buf.push_str("setTimeout(() => { window.location = '")
+    push_js_single_in_script_into(mut buf, url)
+    buf.push_str("' })")
+    push_auto_script_suffix(mut buf)
+}
+
+/// Emit a `<script>` event redirecting to a safe local path (falling back to `/`).
+pub fn redirect_local(mut buf: std.text.Builder, path: str) {
+    push_auto_script_prefix(mut buf, "", DEFAULT_RETRY_DURATION_MS)
+    buf.push_str("setTimeout(() => { window.location.assign('")
+    if is_local_path(path) {
+        push_js_single_in_script_into(mut buf, path)
+    } else {
+        buf.push_byte('/')
+    }
+    buf.push_str("') })")
+    push_auto_script_suffix(mut buf)
+}
+
+/// Strict same-origin redirect: fails with `INVALID_REDIRECT` when `path` is unsafe.
+pub fn try_redirect_local(mut buf: std.text.Builder, path: str) fails { DatastarError } {
     if !is_local_path(path) {
         fail DatastarError.invalid_redirect("redirect target '$path' is not a safe local path")
     }
-    write_redirect_local(mut buf, path)
+    redirect_local(mut buf, path)
 }
 
-pub fn write_replace_url(mut buf: std.text.Builder, url: str) {
-    let escaped = escape_js_single(url)
-    write_execute_script(mut buf, "window.history.replaceState({}, '', '$escaped')", ExecuteScriptOptions {})
+/// Emit a `<script>` event calling `window.history.replaceState` directly into `buf`.
+pub fn replace_url(mut buf: std.text.Builder, url: str) {
+    push_auto_script_prefix(mut buf, "", DEFAULT_RETRY_DURATION_MS)
+    buf.push_str("window.history.replaceState({}, '', '")
+    push_js_single_in_script_into(mut buf, url)
+    buf.push_str("')")
+    push_auto_script_suffix(mut buf)
 }
 
-pub fn write_console_log(mut buf: std.text.Builder, msg: str) {
-    let escaped = escape_js_single(msg)
-    write_execute_script(mut buf, "console.log('$escaped')", ExecuteScriptOptions {})
+/// Emit a `<script>` event calling `console.log` directly into `buf`.
+pub fn console_log(mut buf: std.text.Builder, msg: str) {
+    push_auto_script_prefix(mut buf, "", DEFAULT_RETRY_DURATION_MS)
+    buf.push_str("console.log('")
+    push_js_single_in_script_into(mut buf, msg)
+    buf.push_str("')")
+    push_auto_script_suffix(mut buf)
 }
 
-pub fn write_console_error(mut buf: std.text.Builder, msg: str) {
-    let escaped = escape_js_single(msg)
-    write_execute_script(mut buf, "console.error('$escaped')", ExecuteScriptOptions {})
+/// Emit a `<script>` event calling `console.error` directly into `buf`.
+pub fn console_error(mut buf: std.text.Builder, msg: str) {
+    push_auto_script_prefix(mut buf, "", DEFAULT_RETRY_DURATION_MS)
+    buf.push_str("console.error('")
+    push_js_single_in_script_into(mut buf, msg)
+    buf.push_str("')")
+    push_auto_script_suffix(mut buf)
 }
 
-pub fn write_dispatch_custom_event(
+/// Emit a `<script>` event dispatching a `CustomEvent` directly into `buf`.
+pub fn dispatch_custom_event(
     mut buf: std.text.Builder,
     event_name: str,
     detail_json: str,
-    opts: DispatchCustomEventOptions,
+    options: DispatchCustomEventOptions = DispatchCustomEventOptions {},
 ) {
-    let name_esc = escape_js_single(event_name)
-    let detail = if detail_json.trim().is_empty() { "{}" } else { detail_json }
-    let init = "{bubbles:${opts.bubbles},cancelable:${opts.cancelable},composed:${opts.composed},detail:$detail}"
-    let script = if opts.selector.is_empty() {
-        "document.dispatchEvent(new CustomEvent('$name_esc', $init))"
+    push_auto_script_prefix(mut buf, options.event_id, options.retry_duration_ms)
+    let has_sel = !options.selector.is_empty()
+    if has_sel {
+        buf.push_str("document.querySelectorAll('")
+        push_js_single_in_script_into(mut buf, options.selector)
+        buf.push_str("').forEach((el) => el.dispatchEvent(new CustomEvent('")
     } else {
-        let sel_esc = escape_js_single(opts.selector)
-        "document.querySelectorAll('$sel_esc').forEach((el) => el.dispatchEvent(new CustomEvent('$name_esc', $init)))"
+        buf.push_str("document.dispatchEvent(new CustomEvent('")
     }
-    write_execute_script(mut buf, script, ExecuteScriptOptions {
-        auto_remove: true,
-        event_id: opts.event_id.clone(),
-        retry_duration_ms: opts.retry_duration_ms,
-    })
-}
-
-// Layer 3 `SseWriter` sugar delegates
-
-pub fn SseWriter.redirect(mut w: SseWriter, url: str) {
-    write_redirect(mut w.buf, url)
-}
-
-pub fn SseWriter.redirect_local(mut w: SseWriter, path: str) {
-    write_redirect_local(mut w.buf, path)
-}
-
-pub fn SseWriter.try_redirect_local(mut w: SseWriter, path: str) fails { DatastarError } {
-    write_try_redirect_local(mut w.buf, path)?
-}
-
-pub fn SseWriter.replace_url(mut w: SseWriter, url: str) {
-    write_replace_url(mut w.buf, url)
-}
-
-pub fn SseWriter.console_log(mut w: SseWriter, msg: str) {
-    write_console_log(mut w.buf, msg)
-}
-
-pub fn SseWriter.console_error(mut w: SseWriter, msg: str) {
-    write_console_error(mut w.buf, msg)
-}
-
-pub fn SseWriter.dispatch_custom_event(
-    mut w: SseWriter,
-    event_name: str,
-    detail_json: str,
-    opts: DispatchCustomEventOptions,
-) {
-    write_dispatch_custom_event(mut w.buf, event_name, detail_json, opts)
+    push_js_single_in_script_into(mut buf, event_name)
+    buf.push_str("', {bubbles:")
+    buf.push_bool(options.bubbles)
+    buf.push_str(",cancelable:")
+    buf.push_bool(options.cancelable)
+    buf.push_str(",composed:")
+    buf.push_bool(options.composed)
+    buf.push_str(",detail:")
+    let detail = if detail_json.trim().is_empty() { "{}" } else { detail_json }
+    let first = false
+    push_script_body_framed_bytes(mut buf, true, mut first, detail)
+    if has_sel {
+        buf.push_str("}))")
+        buf.push_byte(')')
+    } else {
+        buf.push_str("}))")
+    }
+    push_auto_script_suffix(mut buf)
 }
 
 // Datastar backend action attribute helpers.

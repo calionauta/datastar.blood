@@ -1,12 +1,15 @@
 namespace datastar.bench
 
 // Micro-benchmarks for the request-path hot spots: JS bundle serving, precomputed ETag,
-// direct Builder writes (single & 100-item loop), text-only SseWriter, structured SseEvent,
-// execute_script, remove_signals, signals JSON validation, query_param, and esc_html.
+// direct Builder writes (single & 100-item loop), immediate-mode ElementsFrame vs buffered,
+// structured SseEvent, execute_script, remove_signals, signals JSON validation, query_param,
+// and esc_html.
 
 const SAMPLE_SIGNALS_JSON: str = "{\"count\":42,\"label\":\"iniciar sessao\",\"active\":true,\"tags\":[\"a\",\"b\",\"c\"],\"nested\":{\"n0\":0,\"n1\":1,\"n2\":2,\"n3\":3,\"n4\":4,\"n5\":5,\"n6\":6,\"n7\":7,\"n8\":8,\"n9\":9},\"items\":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20]}"
 
 const SAMPLE_QUERY: str = "?foo=bar&baz=qux&lang=pt-BR&datastar=%7B%22count%22%3A42%2C%22name%22%3A%22blood%22%2C%22active%22%3Atrue%7D&tail=1"
+
+const SAMPLE_CELL: str = "Order <alpha> & 'beta' \"gamma\""
 
 pub fn bench_datastar_js(mut b: std.perf.Bencher) -> u64 {
     let acc: u64 = 0
@@ -27,10 +30,9 @@ pub fn bench_datastar_js_etag(mut b: std.perf.Bencher) -> u64 {
 
 pub fn bench_write_patch_elements(mut b: std.perf.Bencher) -> u64 {
     let acc: u64 = 0
-    let opts = datastar.PatchElementsOptions {}
     while b.step() {
         let buf = std.text.Builder.new()
-        datastar.write_patch_elements(mut buf, "<div id=\"a\">hello</div>", opts)
+        datastar.patch_elements(mut buf, "<div id=\"a\">hello</div>")
         let out = buf.finish()
         acc = acc.wrapping_add(std.text.len(out))
     }
@@ -39,11 +41,10 @@ pub fn bench_write_patch_elements(mut b: std.perf.Bencher) -> u64 {
 
 pub fn bench_write_patch_elements_loop100(mut b: std.perf.Bencher) -> u64 {
     let acc: u64 = 0
-    let opts = datastar.PatchElementsOptions {}
     while b.step() {
         let buf = std.text.Builder.new()
         for i in 0..100 {
-            datastar.write_patch_elements(mut buf, "<li id=\"row\">item</li>", opts)
+            datastar.patch_elements(mut buf, "<li id=\"row\">item</li>")
             acc = acc.wrapping_add(i)
         }
         let out = buf.finish()
@@ -52,21 +53,19 @@ pub fn bench_write_patch_elements_loop100(mut b: std.perf.Bencher) -> u64 {
     acc
 }
 
-pub fn bench_patch_elements_event(mut b: std.perf.Bencher) -> u64 {
+pub fn bench_patch_elements_str(mut b: std.perf.Bencher) -> u64 {
     let acc: u64 = 0
     while b.step() {
-        let w = datastar.SseWriter.new()
-        w.patch_elements("<div id=\"a\">hello</div>", datastar.PatchElementsOptions {})
-        let out = w.finish()
+        let out = datastar.patch_elements_str("<div id=\"a\">hello</div>")
         acc = acc.wrapping_add(std.text.len(out))
     }
     acc
 }
 
-pub fn bench_patch_elements_sse_event(mut b: std.perf.Bencher) -> u64 {
+pub fn bench_patch_elements_event(mut b: std.perf.Bencher) -> u64 {
     let acc: u64 = 0
     while b.step() {
-        let ev = datastar.patch_elements_sse_event("<div id=\"a\">hello</div>", datastar.PatchElementsOptions {})
+        let ev = datastar.patch_elements_event("<div id=\"a\">hello</div>")
         acc = acc.wrapping_add(std.text.len(ev.data))
     }
     acc
@@ -74,10 +73,9 @@ pub fn bench_patch_elements_sse_event(mut b: std.perf.Bencher) -> u64 {
 
 pub fn bench_execute_script(mut b: std.perf.Bencher) -> u64 {
     let acc: u64 = 0
-    let opts = datastar.ExecuteScriptOptions {}
     while b.step() {
         let buf = std.text.Builder.new()
-        datastar.write_execute_script(mut buf, "console.log('ready');\nconst x = '</script>';", opts)
+        datastar.execute_script(mut buf, "console.log('ready');\nconst x = '</script>';")
         let out = buf.finish()
         acc = acc.wrapping_add(std.text.len(out))
     }
@@ -86,10 +84,9 @@ pub fn bench_execute_script(mut b: std.perf.Bencher) -> u64 {
 
 pub fn bench_remove_signals(mut b: std.perf.Bencher) -> u64 {
     let acc: u64 = 0
-    let opts = datastar.SseEventOptions {}
     while b.step() {
         let buf = std.text.Builder.new()
-        datastar.write_remove_signals(mut buf, ["one", "two.alpha", "three.beta.gamma"], opts)
+        datastar.remove_signals(mut buf, ["one", "two.alpha", "three.beta.gamma"])
         let out = buf.finish()
         acc = acc.wrapping_add(std.text.len(out))
     }
@@ -99,10 +96,10 @@ pub fn bench_remove_signals(mut b: std.perf.Bencher) -> u64 {
 pub fn bench_try_patch_signals(mut b: std.perf.Bencher) -> u64 {
     let acc: u64 = 0
     while b.step() {
-        let w = datastar.SseWriter.new()
-        let ok = try { w.try_patch_signals(SAMPLE_SIGNALS_JSON, datastar.PatchSignalsOptions {})?; true } catch { _ => false }
+        let buf = std.text.Builder.new()
+        let ok = try { datastar.try_patch_signals(mut buf, SAMPLE_SIGNALS_JSON)?; true } catch { _ => false }
         if ok {
-            let out = w.finish()
+            let out = buf.finish()
             acc = acc.wrapping_add(std.text.len(out))
         }
     }
@@ -132,6 +129,60 @@ pub fn bench_esc_html(mut b: std.perf.Bencher) -> u64 {
     while b.step() {
         let s = datastar.esc_html("Normal narrative label without markup")
         acc = acc.wrapping_add(std.text.len(s))
+    }
+    acc
+}
+
+pub fn bench_table100_buffered(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    while b.step() {
+        let html = std.text.Builder.new()
+        html.push_str("<table id=\"t\"><tbody>")
+        for r in 0..100 {
+            html.push_str("<tr>")
+            for c in 0..5 {
+                html.push_str("<td>")
+                html.push_str(datastar.esc_html(SAMPLE_CELL))
+                html.push_str(" ")
+                html.push_u64(r)
+                html.push_str(":")
+                html.push_u64(c)
+                html.push_str("</td>")
+            }
+            html.push_str("</tr>")
+        }
+        html.push_str("</tbody></table>")
+        let buf = std.text.Builder.new()
+        datastar.patch_elements(mut buf, html.finish())
+        let out = buf.finish()
+        acc = acc.wrapping_add(std.text.len(out))
+    }
+    acc
+}
+
+pub fn bench_table100_immediate_frame(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    while b.step() {
+        let buf = std.text.Builder.new()
+        let f = datastar.begin_patch_elements(mut buf)
+        f.push(mut buf, "<table id=\"t\"><tbody>")
+        for r in 0..100 {
+            f.push(mut buf, "<tr>")
+            for c in 0..5 {
+                f.push(mut buf, "<td>")
+                f.push_escaped(mut buf, SAMPLE_CELL)
+                f.push(mut buf, " ")
+                buf.push_u64(r)
+                f.push(mut buf, ":")
+                buf.push_u64(c)
+                f.push(mut buf, "</td>")
+            }
+            f.push(mut buf, "</tr>")
+        }
+        f.push(mut buf, "</tbody></table>")
+        f.finish(mut buf)
+        let out = buf.finish()
+        acc = acc.wrapping_add(std.text.len(out))
     }
     acc
 }

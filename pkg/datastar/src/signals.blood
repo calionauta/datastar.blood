@@ -7,16 +7,6 @@ priv fn hex_val(b: u8) -> Option<u8> {
     else { .None }
 }
 
-priv fn has_pct_or_plus(bytes: [u8], start: u64, end: u64) -> bool {
-    let i = start
-    while i < end {
-        let b = bytes[i]
-        if b == '%' || b == '+' { return true }
-        i += 1
-    }
-    false
-}
-
 priv fn slice_eq_bytes(a: [u8], start: u64, end: u64, target: [u8]) -> bool {
     let len = end - start
     if len != target.len() { return false }
@@ -30,10 +20,9 @@ priv fn slice_eq_bytes(a: [u8], start: u64, end: u64, target: [u8]) -> bool {
 
 /// Decode a URL-encoded query component (`%XX` and `+` -> space).
 pub fn url_decode(s: str) -> str {
-    let raw = std.bytes.of_str(s)
-    let probe = raw.view_of()
-    if !has_pct_or_plus(probe, 0u64, probe.len()) { return s.clone() }
+    let probe: [u8] = s
     let n = probe.len()
+    if std.bytes.find_byte2(probe, 0u64, n, '%', '+') == n { return s.clone() }
     let out = std.bytes.Bytes.new()
     let i: u64 = 0
     while i < n {
@@ -60,17 +49,8 @@ pub fn url_decode(s: str) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
-priv fn find_byte(bytes: [u8], target: u8, start: u64, end: u64) -> Option<u64> {
-    let i = start
-    while i < end {
-        if bytes[i] == target { return .Some(i) }
-        i += 1
-    }
-    .None
-}
-
 priv fn key_matches(bytes: [u8], start: u64, eq: u64, key_bytes: [u8], key: str) -> bool {
-    if !has_pct_or_plus(bytes, start, eq) {
+    if std.bytes.find_byte2(bytes, start, eq, '%', '+') == eq {
         return slice_eq_bytes(bytes, start, eq, key_bytes)
     }
     let decoded_key = url_decode(std.text.from_utf8_lossy(bytes[start..eq]))
@@ -78,22 +58,19 @@ priv fn key_matches(bytes: [u8], start: u64, eq: u64, key_bytes: [u8], key: str)
 }
 
 /// Look up and URL-decode a single query parameter from a raw query string.
-/// Linear byte scan: zero allocations for non-matching unencoded keys.
+/// Linear SIMD byte scan: zero allocations for non-matching unencoded keys.
 pub fn query_param(query: str, key: str) -> Option<str> {
-    let q_raw = std.bytes.of_str(query)
-    let qb = q_raw.view_of()
+    let qb: [u8] = query
     let n = qb.len()
     let i: u64 = if n > 0 && qb[0] == '?' { 1u64 } else { 0u64 }
     if i >= n { return .None }
-    let k_raw = std.bytes.of_str(key)
-    let kb = k_raw.view_of()
+    let kb: [u8] = key
     while i < n {
-        let seg_end = find_byte(qb, '&', i, n) ?? n
+        let seg_end = std.bytes.find_byte(qb, i, n, '&')
         if seg_end > i {
-            if find_byte(qb, '=', i, seg_end) is .Some(eq) {
-                if key_matches(qb, i, eq, kb, key) {
-                    return .Some(url_decode(std.text.from_utf8_lossy(qb[(eq + 1)..seg_end])))
-                }
+            let eq = std.bytes.find_byte(qb, i, seg_end, '=')
+            if eq < seg_end && key_matches(qb, i, eq, kb, key) {
+                return .Some(url_decode(std.text.from_utf8_lossy(qb[(eq + 1)..seg_end])))
             }
         }
         i = seg_end + 1
@@ -122,15 +99,14 @@ priv fn trailing_ws_only(src: [u8], from: u64) -> bool {
 /// Validate that `s` is exactly one well-formed JSON value (trailing whitespace allowed).
 /// Pure cursor pass: no tree or pretty-printed copy is allocated.
 pub fn is_valid_json(s: str) -> bool {
-    let raw = std.bytes.of_str(s)
-    let c = std.json.Cursor.new(raw.view_of())
+    let c = std.json.Cursor.new(s)
     try {
         let k = c.kind()?
         match k {
             .Null | .Bool | .Number | .Str | .Array | .Object => {}
         }
         c.skip_value()?
-        c.at_end() || trailing_ws_only(raw.view_of(), c.offset())
+        c.at_end() || trailing_ws_only(s, c.offset())
     } catch {
         std.json.Bad { .. } => false
     }
@@ -138,8 +114,7 @@ pub fn is_valid_json(s: str) -> bool {
 
 /// Validate that `s` is exactly one JSON object (`{...}`), nothing else.
 pub fn is_json_object(s: str) -> bool {
-    let raw = std.bytes.of_str(s)
-    let c = std.json.Cursor.new(raw.view_of())
+    let c = std.json.Cursor.new(s)
     try {
         let k = c.kind()?
         match k {
@@ -147,7 +122,7 @@ pub fn is_json_object(s: str) -> bool {
             _ => return false
         }
         c.skip_value()?
-        c.at_end() || trailing_ws_only(raw.view_of(), c.offset())
+        c.at_end() || trailing_ws_only(s, c.offset())
     } catch {
         std.json.Bad { .. } => false
     }

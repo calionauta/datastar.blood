@@ -61,8 +61,7 @@ pub fn ElementPatchMode.as_str(m: ElementPatchMode) -> str {
 
 /// ASCII lowercase conversion (zero dependencies).
 pub fn ascii_lower(s: str) -> str {
-    let raw = std.bytes.of_str(s)
-    let probe = raw.view_of()
+    let probe: [u8] = s
     let has_upper = false
     let i: u64 = 0
     while i < probe.len() {
@@ -72,7 +71,7 @@ pub fn ascii_lower(s: str) -> str {
     }
     if !has_upper { return s.clone() }
     let out = std.bytes.Bytes.new()
-    for b in raw.view_of() {
+    for b in probe {
         if b >= 'A' && b <= 'Z' { out.push_byte(b + 32u8) } else { out.push_byte(b) }
     }
     std.text.from_utf8_lossy(out.view_of())
@@ -80,8 +79,7 @@ pub fn ascii_lower(s: str) -> str {
 
 /// ASCII uppercase conversion (zero dependencies).
 pub fn ascii_upper(s: str) -> str {
-    let raw = std.bytes.of_str(s)
-    let probe = raw.view_of()
+    let probe: [u8] = s
     let has_lower = false
     let i: u64 = 0
     while i < probe.len() {
@@ -91,7 +89,7 @@ pub fn ascii_upper(s: str) -> str {
     }
     if !has_lower { return s.clone() }
     let out = std.bytes.Bytes.new()
-    for b in raw.view_of() {
+    for b in probe {
         if b >= 'a' && b <= 'z' { out.push_byte(b - 32u8) } else { out.push_byte(b) }
     }
     std.text.from_utf8_lossy(out.view_of())

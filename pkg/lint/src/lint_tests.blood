@@ -46,18 +46,18 @@ test "datastar.lint html catches typos events modifiers foreign handlers and for
 test "datastar.lint exchange cross-references orphan selectors and bound signals" {
     let page = "<div id=\"feed\"></div><form data-on:submit=\"@post('/s')\"><input name=\"q\" data-bind=\"searchQuery\" /></form>"
 
-    let w_bad = datastar.SseWriter.new()
-    w_bad.patch_elements("<div id=\"missing\">hi</div>", datastar.PatchElementsOptions { selector: "#missing", mode: .Inner })
-    w_bad.patch_signals("{\"searchQuery\":\"stale\",\"count\":1}", datastar.PatchSignalsOptions {})
-    let f_bad = datastar.lint.lint_exchange(page, w_bad.finish(), datastar.lint.LintConfig {})
+    let b_bad = std.text.Builder.new()
+    datastar.patch_elements(mut b_bad, "<div id=\"missing\">hi</div>", selector: "#missing", mode: .Inner)
+    datastar.patch_signals(mut b_bad, "{\"searchQuery\":\"stale\",\"count\":1}")
+    let f_bad = datastar.lint.lint_exchange(page, b_bad.finish(), datastar.lint.LintConfig {})
     assert has_code(f_bad, "CROSSREF_ORPHAN_SELECTOR")
     assert has_code(f_bad, "CLIENT_BOUND_SIGNAL_WRITTEN")
 
-    let w_ok = datastar.SseWriter.new()
-    w_ok.patch_elements("<div id=\"feed\">updated</div>", datastar.PatchElementsOptions {})
-    w_ok.patch_signals("{\"searchQuery\":\"seed\"}", datastar.PatchSignalsOptions { only_if_missing: true })
-    w_ok.patch_signals("{\"count\":2}", datastar.PatchSignalsOptions {})
-    let f_ok = datastar.lint.lint_exchange(page, w_ok.finish(), datastar.lint.LintConfig {})
+    let b_ok = std.text.Builder.new()
+    datastar.patch_elements(mut b_ok, "<div id=\"feed\">updated</div>")
+    datastar.patch_signals(mut b_ok, "{\"searchQuery\":\"seed\"}", only_if_missing: true)
+    datastar.patch_signals(mut b_ok, "{\"count\":2}")
+    let f_ok = datastar.lint.lint_exchange(page, b_ok.finish(), datastar.lint.LintConfig {})
     assert f_ok.is_empty()
     datastar.lint.assert_no_errors(f_ok)?
 }
@@ -128,7 +128,7 @@ test "lint PRO_ATTR points to Datastar Pro and optional datastar.sugar without c
 test "lint supports scoped LintAllow.target wildcard prefixes match-media ALLOW_REDUNDANT_CORE and assert_clean" {
     let page = "<div id=\"app\" data-tl-node=\"1\" data-tl-detail=\"2\" data-match-media=\"(min-width: 48rem)\"><input data-bind=\"speech\" /><input data-bind=\"draft\" /></div>"
     let buf = std.text.Builder.new()
-    datastar.write_patch_signals(mut buf, "{\"speech\":\"\",\"draft\":\"clobbered\"}", datastar.PatchSignalsOptions {})
+    datastar.patch_signals(mut buf, "{\"speech\":\"\",\"draft\":\"clobbered\"}")
     let cfg = datastar.lint.LintConfig {
         strict_pro: true,
         allowed_data_attrs: ["data-nonce", "data-tl-*"],

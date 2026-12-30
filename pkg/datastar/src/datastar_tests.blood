@@ -27,6 +27,16 @@ priv fn hex_prefix_test(digest: [u8], take_bytes: u64) -> str {
     out.finish()
 }
 
+priv fn write_frame_may_fail(mut buf: std.text.Builder, should_fail: bool) fails { datastar.DatastarError } {
+    let f = datastar.begin_patch_elements(mut buf, selector: "#slot", mode: .Inner)
+    errdefer f.abort()
+    f.push(mut buf, "<p>partial</p>")
+    if should_fail {
+        fail datastar.DatastarError.empty_elements("simulated error")
+    }
+    f.finish(mut buf)
+}
+
 test "bundle integrity, precomputed BLAKE3 constants, and enums" {
     let js = datastar.datastar_js()
     assert js.len() == 35673
@@ -36,8 +46,8 @@ test "bundle integrity, precomputed BLAKE3 constants, and enums" {
     assert datastar.DATASTAR_VERSION == "1.0.5"
     assert datastar.DEFAULT_RETRY_DURATION_MS == 1000
 
-    let raw_js = std.bytes.of_str(datastar.DATASTAR_JS)
-    let digest = std.hash.blake3(raw_js.view_of())
+    let raw_js: [u8] = datastar.DATASTAR_JS
+    let digest = std.hash.blake3(raw_js)
     assert datastar.DATASTAR_JS_HASH == hex_prefix_test(digest, 6u64)
     assert datastar.DATASTAR_JS_ETAG == "\"${hex_prefix_test(digest, 8u64)}\""
 
@@ -50,120 +60,115 @@ test "bundle integrity, precomputed BLAKE3 constants, and enums" {
 
 test "adr golden: patchElements cases" {
     // 1. patchElementsWithDefaults
-    let e1 = datastar.patch_elements_event("<div>Merge</div>", datastar.PatchElementsOptions {
-        mode: .Outer,
-        use_view_transition: false,
-    })
+    let e1 = datastar.patch_elements_str("<div>Merge</div>", mode: .Outer, use_view_transition: false)
     assert e1 == "event: datastar-patch-elements\ndata: elements <div>Merge</div>\n\n"
 
     // 2. patchElementsWithoutDefaults
-    let e2 = datastar.patch_elements_event("<div>Merge</div>", datastar.PatchElementsOptions {})
+    let e2 = datastar.patch_elements_str("<div>Merge</div>")
     assert e2 == "event: datastar-patch-elements\ndata: elements <div>Merge</div>\n\n"
 
     // 3. patchElementsWithAllOptions
-    let e3 = datastar.patch_elements_event("<div>Merge</div>", datastar.PatchElementsOptions {
+    let e3 = datastar.patch_elements_str(
+        "<div>Merge</div>",
         selector: "div",
         mode: .Append,
         use_view_transition: true,
         event_id: "event1",
         retry_duration_ms: 2000,
-    })
+    )
     assert e3 == "event: datastar-patch-elements\nid: event1\nretry: 2000\ndata: selector div\ndata: mode append\ndata: useViewTransition true\ndata: elements <div>Merge</div>\n\n"
 
-    // 4. patchElementsWithMultilineElements (including CRLF)
-    let e4 = datastar.patch_elements_event("<div>\n  <span>Merge</span>\n</div>", datastar.PatchElementsOptions {})
+    // 4. patchElementsWithMultilineElements (including CRLF and standalone CR)
+    let e4 = datastar.patch_elements_str("<div>\n  <span>Merge</span>\n</div>")
     assert e4 == "event: datastar-patch-elements\ndata: elements <div>\ndata: elements   <span>Merge</span>\ndata: elements </div>\n\n"
 
-    let e4_crlf = datastar.patch_elements_event("<div>\r\n  <span>ok</span>\r\n</div>", datastar.PatchElementsOptions {})
+    let e4_crlf = datastar.patch_elements_str("<div>\r\n  <span>ok</span>\r\n</div>")
     assert e4_crlf == "event: datastar-patch-elements\ndata: elements <div>\ndata: elements   <span>ok</span>\ndata: elements </div>\n\n"
 
+    let e4_cr = datastar.patch_elements_str("a\rb\r")
+    assert e4_cr == "event: datastar-patch-elements\ndata: elements a\ndata: elements b\ndata: elements \n\n"
+
     // Extra ADR v1 options: viewTransitionSelector & SVG/MathML namespaces
-    let e5 = datastar.patch_elements_event("<circle id=\"c1\" cx=\"10\" r=\"5\"/>", datastar.PatchElementsOptions {
+    let e5 = datastar.patch_elements_str(
+        "<circle id=\"c1\" cx=\"10\" r=\"5\"/>",
         selector: "#vis",
         mode: .Append,
         use_view_transition: true,
         view_transition_selector: "#main",
         ns: .Svg,
-    })
+    )
     assert e5 == "event: datastar-patch-elements\ndata: selector #vis\ndata: mode append\ndata: useViewTransition true\ndata: viewTransitionSelector #main\ndata: namespace svg\ndata: elements <circle id=\"c1\" cx=\"10\" r=\"5\"/>\n\n"
 
     // viewTransitionSelector must be omitted when use_view_transition is false
-    let e6 = datastar.patch_elements_event("<div id=\"x\"></div>", datastar.PatchElementsOptions {
-        use_view_transition: false,
-        view_transition_selector: "#main",
-    })
+    let e6 = datastar.patch_elements_str("<div id=\"x\"></div>", use_view_transition: false, view_transition_selector: "#main")
     assert !e6.contains("viewTransitionSelector")
 }
 
 test "adr golden: removeElements cases" {
     // 5. removeElementsWithDefaults
-    let r1 = datastar.remove_elements_event("#target", datastar.SseEventOptions {})
+    let r1 = datastar.remove_elements_str("#target")
     assert r1 == "event: datastar-patch-elements\ndata: selector #target\ndata: mode remove\n\n"
 
     // 6. removeElementsWithoutDefaults
-    let w2 = datastar.SseWriter.new()
-    w2.remove_element_by_id("target")
-    assert w2.finish() == "event: datastar-patch-elements\ndata: selector #target\ndata: mode remove\n\n"
+    let b2 = std.text.Builder.new()
+    datastar.remove_element_by_id(mut b2, "target")
+    assert b2.finish() == "event: datastar-patch-elements\ndata: selector #target\ndata: mode remove\n\n"
 
     // 7. removeElementsWithAllOptions
-    let r3 = datastar.patch_elements_event("", datastar.PatchElementsOptions {
+    let r3 = datastar.patch_elements_str(
+        "",
         selector: "#target",
         mode: .Remove,
         event_id: "event1",
         retry_duration_ms: 2000,
         use_view_transition: true,
-    })
+    )
     assert r3 == "event: datastar-patch-elements\nid: event1\nretry: 2000\ndata: selector #target\ndata: mode remove\ndata: useViewTransition true\n\n"
 
     let sel = datastar.Selector.by_id("target")?
-    assert datastar.try_remove_elements_event(sel, datastar.SseEventOptions {}) == r1
+    assert datastar.try_remove_elements_str(sel) == r1
 }
 
 test "adr golden: patchSignals and removeSignals cases" {
     // 8. patchSignalsWithDefaults
-    let s1 = datastar.patch_signals_event("{\"one\":1,\"two\":2}", datastar.PatchSignalsOptions { only_if_missing: false })
+    let s1 = datastar.patch_signals_str("{\"one\":1,\"two\":2}", only_if_missing: false)
     assert s1 == "event: datastar-patch-signals\ndata: signals {\"one\":1,\"two\":2}\n\n"
 
     // 9. patchSignalsWithoutDefaults
-    let s2 = datastar.patch_signals_event("{\"one\":1,\"two\":2}", datastar.PatchSignalsOptions {})
+    let s2 = datastar.patch_signals_str("{\"one\":1,\"two\":2}")
     assert s2 == "event: datastar-patch-signals\ndata: signals {\"one\":1,\"two\":2}\n\n"
 
     // 10. patchSignalsWithAllOptions
-    let s3 = datastar.patch_signals_event("{\"one\":1,\"two\":2}", datastar.PatchSignalsOptions {
+    let s3 = datastar.patch_signals_str(
+        "{\"one\":1,\"two\":2}",
         only_if_missing: true,
         event_id: "event1",
         retry_duration_ms: 2000,
-    })
+    )
     assert s3 == "event: datastar-patch-signals\nid: event1\nretry: 2000\ndata: onlyIfMissing true\ndata: signals {\"one\":1,\"two\":2}\n\n"
 
     // 11. patchSignalsWithMultilineJson
-    let s4 = datastar.patch_signals_event("{\n\"one\": \"first signal\",\n\"two\":  \n\"second signal\"}", datastar.PatchSignalsOptions {})
+    let s4 = datastar.patch_signals_str("{\n\"one\": \"first signal\",\n\"two\":  \n\"second signal\"}")
     assert s4 == "event: datastar-patch-signals\ndata: signals {\ndata: signals \"one\": \"first signal\",\ndata: signals \"two\":  \ndata: signals \"second signal\"}\n\n"
 
     // 12. patchSignalsWithMultilineSignals (escaped newline inside JSON string)
-    let s5 = datastar.patch_signals_event("{\"one\":\"first\\n signal\",\"two\":\"second signal\"}", datastar.PatchSignalsOptions {})
+    let s5 = datastar.patch_signals_str("{\"one\":\"first\\n signal\",\"two\":\"second signal\"}")
     assert s5 == "event: datastar-patch-signals\ndata: signals {\"one\":\"first\\n signal\",\"two\":\"second signal\"}\n\n"
 
     // 13. removeSignalsWithDefaults
-    let w6 = datastar.SseWriter.new()
-    w6.remove_signals(["one"], datastar.SseEventOptions {})
-    assert w6.finish() == "event: datastar-patch-signals\ndata: signals {\"one\":null}\n\n"
+    let b6 = std.text.Builder.new()
+    datastar.remove_signals(mut b6, ["one"])
+    assert b6.finish() == "event: datastar-patch-signals\ndata: signals {\"one\":null}\n\n"
 
     // 14. removeSignalsWithAllOptions (nested dot path + empty key ignored + JSON escaping)
-    let r_ev = datastar.remove_signals_event(["", "one", "two.alpha"], datastar.SseEventOptions {
-        event_id: "event1",
-        retry_duration_ms: 2000,
-    })
+    let r_ev = datastar.remove_signals_str(["", "one", "two.alpha"], event_id: "event1", retry_duration_ms: 2000)
     assert r_ev == "event: datastar-patch-signals\nid: event1\nretry: 2000\ndata: signals {\"one\":null,\"two\":{\"alpha\":null}}\n\n"
 
-    let r_deep = datastar.remove_signals_event(["a.b\"c.d"], datastar.SseEventOptions {})
+    let r_deep = datastar.remove_signals_str(["a.b\"c.d"])
     assert r_deep == "event: datastar-patch-signals\ndata: signals {\"a\":{\"b\\\"c\":{\"d\":null}}}\n\n"
 
     // Typed signal patching via std.Json
-    let out8 = datastar.patch_signals_typed_event(
-        SampleSignals { count: 7, name: "blood", active: true },
-        datastar.PatchSignalsOptions {},
-    )
+    let out8 = datastar.patch_signals_typed_str(SampleSignals { count: 7, name: "blood", active: true })
     assert out8.contains("\"count\":7")
     assert out8.contains("\"name\":\"blood\"")
     assert out8.contains("\"active\":true")
@@ -171,34 +176,42 @@ test "adr golden: patchSignals and removeSignals cases" {
 
 test "adr golden: executeScript and sendTwoEvents cases" {
     // 15. executeScriptWithDefaults
-    let x1 = datastar.execute_script_event("console.log('hello');", datastar.ExecuteScriptOptions { auto_remove: true })
+    let x1 = datastar.execute_script_str("console.log('hello');", auto_remove: true)
     assert x1 == "event: datastar-patch-elements\ndata: selector body\ndata: mode append\ndata: elements <script data-effect=\"el.remove()\">console.log('hello');</script>\n\n"
 
     // 16. executeScriptWithoutDefaults
-    let x2 = datastar.execute_script_event("console.log('hello');", datastar.ExecuteScriptOptions {})
+    let x2 = datastar.execute_script_str("console.log('hello');")
     assert x2 == "event: datastar-patch-elements\ndata: selector body\ndata: mode append\ndata: elements <script data-effect=\"el.remove()\">console.log('hello');</script>\n\n"
 
     // 17. executeScriptWithAllOptions
-    let x3 = datastar.execute_script_event("console.log('hello');", datastar.ExecuteScriptOptions {
+    let x3 = datastar.execute_script_str(
+        "console.log('hello');",
         auto_remove: false,
         attributes: [("type", "text/javascript"), ("blocking", "false")],
         event_id: "event1",
         retry_duration_ms: 2000,
-    })
+    )
     assert x3 == "event: datastar-patch-elements\nid: event1\nretry: 2000\ndata: selector body\ndata: mode append\ndata: elements <script type=\"text/javascript\" blocking=\"false\">console.log('hello');</script>\n\n"
 
-    // 18. executeScriptWithMultilineScript (including CRLF and </script> escaping)
-    let x4 = datastar.execute_script_event("if (true) {\n  console.log('hello');\n}", datastar.ExecuteScriptOptions {})
+    // 18. executeScriptWithMultilineScript (including CRLF, standalone CR, and </script> escaping)
+    let x4 = datastar.execute_script_str("if (true) {\n  console.log('hello');\n}")
     assert x4 == "event: datastar-patch-elements\ndata: selector body\ndata: mode append\ndata: elements <script data-effect=\"el.remove()\">if (true) {\ndata: elements   console.log('hello');\ndata: elements }</script>\n\n"
 
-    let x4_crlf = datastar.execute_script_event("const s = '</script>';\r\nconsole.log(s);", datastar.ExecuteScriptOptions {})
+    let x4_crlf = datastar.execute_script_str("const s = '</script>';\r\nconsole.log(s);")
     assert x4_crlf == "event: datastar-patch-elements\ndata: selector body\ndata: mode append\ndata: elements <script data-effect=\"el.remove()\">const s = '<\\/script>';\ndata: elements console.log(s);</script>\n\n"
 
+    let x4_cr = datastar.execute_script_str("const a = 1;\rconst b = 2;<</script>")
+    assert x4_cr == "event: datastar-patch-elements\ndata: selector body\ndata: mode append\ndata: elements <script data-effect=\"el.remove()\">const a = 1;\ndata: elements const b = 2;<<\\/script></script>\n\n"
+
     // 19. sendTwoEvents
-    let w = datastar.SseWriter.new()
-    w.patch_elements_outer("<div>Merge</div>")
-    w.patch_elements_outer("<div>Merge 2</div>")
-    assert w.finish() == "event: datastar-patch-elements\ndata: elements <div>Merge</div>\n\nevent: datastar-patch-elements\ndata: elements <div>Merge 2</div>\n\n"
+    let buf = std.text.Builder.new()
+    datastar.patch_elements(mut buf, "<div>Merge</div>")
+    datastar.patch_elements(mut buf, "<div>Merge 2</div>")
+    assert buf.finish() == "event: datastar-patch-elements\ndata: elements <div>Merge</div>\n\nevent: datastar-patch-elements\ndata: elements <div>Merge 2</div>\n\n"
+
+    let buf_send = std.text.Builder.new()
+    datastar.send(mut buf_send, .PatchSignals, ["signals {\"a\":1}"], event_id: "s1", retry_duration_ms: 1500)
+    assert buf_send.finish() == "event: datastar-patch-signals\nid: s1\nretry: 1500\ndata: signals {\"a\":1}\n\n"
 }
 
 test "adr golden: readSignals and query_param edge cases" {
@@ -242,7 +255,7 @@ test "adr golden: readSignals and query_param edge cases" {
     assert !datastar.is_datastar_request_header(.None)
 }
 
-test "layer 1 direct Builder writers and 100-item plain HTML loop" {
+test "layer 1 direct Builder writers, sugar escaping, and 100-item plain HTML loop" {
     let buf = std.text.Builder.new()
     let rows = std.text.Builder.new()
     rows.push_str("<ul id=\"items\">")
@@ -253,20 +266,21 @@ test "layer 1 direct Builder writers and 100-item plain HTML loop" {
         rows.push_str("</li>")
     }
     rows.push_str("</ul>")
-    datastar.write_patch_elements_outer(mut buf, rows.finish())
-    datastar.write_patch_elements_inner(mut buf, "#slot", "<span>ok</span>")
-    datastar.write_remove_element_by_id(mut buf, "stale")
-    datastar.write_patch_signals_if_missing(mut buf, "{\"ready\":true}")
-    datastar.write_patch_signals_typed(mut buf, SampleSignals { count: 4, name: "loop", active: true }, datastar.PatchSignalsOptions {})
-    datastar.write_remove_signals(mut buf, ["tmp.old"], datastar.SseEventOptions {})
-    datastar.write_retry_ms(mut buf, 500)
-    datastar.write_redirect(mut buf, "/next")
-    datastar.write_redirect_local(mut buf, "/vault?ok=1")
-    datastar.write_redirect_local(mut buf, "//evil.com/phish")
-    datastar.write_replace_url(mut buf, "/updated?a=1")
-    datastar.write_console_log(mut buf, "hi")
-    datastar.write_console_error(mut buf, "oops")
-    datastar.write_dispatch_custom_event(mut buf, "db-toast", "{\"ok\":true}", datastar.DispatchCustomEventOptions { selector: "#app" })
+    datastar.patch_elements(mut buf, rows.finish())
+    datastar.patch_elements(mut buf, "<span>ok</span>", selector: "#slot", mode: .Inner)
+    datastar.remove_element_by_id(mut buf, "stale")
+    datastar.patch_signals(mut buf, "{\"ready\":true}", only_if_missing: true)
+    datastar.patch_signals_typed(mut buf, SampleSignals { count: 4, name: "loop", active: true })
+    datastar.remove_signals(mut buf, ["tmp.old"])
+    datastar.retry_ms(mut buf, 500)
+    datastar.redirect(mut buf, "/next")
+    datastar.redirect_local(mut buf, "/vault?ok=1")
+    datastar.redirect_local(mut buf, "//evil.com/phish")
+    datastar.replace_url(mut buf, "/updated?a=1")
+    datastar.console_log(mut buf, "hi")
+    datastar.console_error(mut buf, "oops")
+    datastar.dispatch_custom_event(mut buf, "db-toast", "{\"ok\":true}", selector: "#app")
+    datastar.dispatch_custom_event(mut buf, "doc-toast", "")
     let out = buf.finish()
     assert out.contains("<li>item #0</li>")
     assert out.contains("<li>item #99</li>")
@@ -282,34 +296,43 @@ test "layer 1 direct Builder writers and 100-item plain HTML loop" {
     assert out.contains("history.replaceState({}, '', '/updated?a=1')")
     assert out.contains("console.log('hi')")
     assert out.contains("console.error('oops')")
-    assert out.contains("new CustomEvent('db-toast'")
-    assert out.contains("querySelectorAll('#app')")
+    assert out.contains("querySelectorAll('#app').forEach((el) => el.dispatchEvent(new CustomEvent('db-toast', {bubbles:true,cancelable:true,composed:true,detail:{\"ok\":true}})))")
+    assert out.contains("document.dispatchEvent(new CustomEvent('doc-toast', {bubbles:true,cancelable:true,composed:true,detail:{}}))")
+
+    // Script breakout and newline injection guards on sugar helpers
+    let sec = std.text.Builder.new()
+    datastar.redirect(mut sec, "/ok</script><img src=x>\n'\\")
+    datastar.dispatch_custom_event(mut sec, "ev", "{\"a\":\"</script>\nline2\r\nline3\"}")
+    let sec_out = sec.finish()
+    assert !sec_out.contains("'/ok</script>")
+    assert sec_out.contains("<\\/script>")
+    assert sec_out.contains("\\n\\'\\\\")
+    assert sec_out.contains("data: elements line2\ndata: elements line3")
+    assert !sec_out.contains("\"a\":\"</script>")
 
     let b2 = std.text.Builder.new()
-    datastar.write_try_redirect_local(mut b2, "/room?code=abc")?
-    let bad_redir: Option<()> = try { datastar.write_try_redirect_local(mut b2, "//evil.com")? }
+    datastar.try_redirect_local(mut b2, "/room?code=abc")?
+    let bad_redir: Option<()> = try { datastar.try_redirect_local(mut b2, "//evil.com")? }
     assert bad_redir is .None
 }
 
-test "layer 2 structured SseEvent and push helpers with injection guards" {
+test "layer 2 structured SseEvent, Vec.push, and SseEvent.to_str parity" {
     let evs: Vec<datastar.SseEvent> = []
-    datastar.push_patch_elements_sse_event(
-        mut evs,
+    evs.push(datastar.patch_elements_event(
         "<div id=\"card\">A\nB</div>",
-        datastar.PatchElementsOptions {
-            selector: "#slot\nmode remove",
-            mode: .Inner,
-            event_id: "ev-1\r\ninjected",
-            retry_duration_ms: 2500,
-        },
-    )
-    datastar.push_patch_signals_sse_event(mut evs, "{\"ok\":true}", datastar.PatchSignalsOptions { only_if_missing: true })
-    datastar.push_execute_script_sse_event(mut evs, "const x = '</script><img src=x>';", datastar.ExecuteScriptOptions {})
-    datastar.push_remove_elements_sse_event(mut evs, "#old", datastar.SseEventOptions {})
-    datastar.push_remove_signals_sse_event(mut evs, ["a.b"], datastar.SseEventOptions {})
-    datastar.push_patch_signals_typed_sse_event(mut evs, SampleSignals { count: 2, name: "ev", active: false }, datastar.PatchSignalsOptions {})
+        selector: "#slot\nmode remove",
+        mode: .Inner,
+        event_id: "ev-1\r\ninjected",
+        retry_duration_ms: 2500,
+    ))
+    evs.push(datastar.patch_signals_event("{\"ok\":true}", only_if_missing: true))
+    evs.push(datastar.execute_script_event("const x = '</script><img src=x>';"))
+    evs.push(datastar.remove_elements_event("#old"))
+    evs.push(datastar.remove_signals_event(["a.b"]))
+    evs.push(datastar.patch_signals_typed_event(SampleSignals { count: 2, name: "ev", active: false }))
+    evs.push(datastar.patch_elements_event(""))
 
-    assert evs.len() == 6
+    assert evs.len() == 7
     assert evs[0].event == "datastar-patch-elements"
     assert evs[0].id == "ev-1injected"
     assert evs[0].retry_ms == 2500
@@ -324,48 +347,144 @@ test "layer 2 structured SseEvent and push helpers with injection guards" {
     assert evs[4].data == "signals {\"a\":{\"b\":null}}"
     assert evs[5].data.contains("\"name\":\"ev\"")
 
+    // Exact byte-for-byte parity between SseEvent.to_str() and *_str()
+    assert evs[0].to_str() == datastar.patch_elements_str(
+        "<div id=\"card\">A\nB</div>",
+        selector: "#slot\nmode remove",
+        mode: .Inner,
+        event_id: "ev-1\r\ninjected",
+        retry_duration_ms: 2500,
+    )
+    assert evs[1].to_str() == datastar.patch_signals_str("{\"ok\":true}", only_if_missing: true)
+    assert evs[2].to_str() == datastar.execute_script_str("const x = '</script><img src=x>';")
+    assert evs[3].to_str() == datastar.remove_elements_str("#old")
+    assert evs[4].to_str() == datastar.remove_signals_str(["a.b"])
+    assert evs[5].to_str() == datastar.patch_signals_typed_str(SampleSignals { count: 2, name: "ev", active: false })
+    assert evs[6].to_str() == datastar.patch_elements_str("")
+
     // Try variants
     let evs_try: Vec<datastar.SseEvent> = []
-    datastar.push_try_patch_elements_sse_event(mut evs_try, "<div id=\"ok\">1</div>", datastar.PatchElementsOptions {})?
-    datastar.push_try_patch_signals_sse_event(mut evs_try, "{\"n\":1}", datastar.PatchSignalsOptions {})?
-    datastar.push_try_execute_script_sse_event(mut evs_try, "void 0", datastar.ExecuteScriptOptions {})?
+    evs_try.push(datastar.try_patch_elements_event("<div id=\"ok\">1</div>")?)
+    evs_try.push(datastar.try_patch_signals_event("{\"n\":1}")?)
+    evs_try.push(datastar.try_execute_script_event("void 0")?)
     assert evs_try.len() == 3
 
     let sel = datastar.Selector.by_id("gone")?
-    assert datastar.try_remove_elements_sse_event(sel, datastar.SseEventOptions {}).data == "selector #gone\nmode remove"
+    assert datastar.try_remove_elements_event(sel).data == "selector #gone\nmode remove"
 }
 
-test "fail-fast validators across all three layers" {
+test "immediate-mode ElementsFrame parity across every UTF-8 split, escapes, remove, and errdefer abort" {
+    let samples = [
+        "",
+        "<div>single</div>",
+        "\nleading",
+        "trailing\n",
+        "a\r\nb\r\n",
+        "a\rb\r",
+        "a\r\r\nb\n\rc",
+        "<div>café 🚀\r\n  <span>ok</span>\r\n</div>",
+    ]
+    for s in samples {
+        let expected_wire = datastar.patch_elements_str(s, selector: "#slot", mode: .Inner, event_id: "e1", retry_duration_ms: 1500)
+        let expected_data = datastar.patch_elements_event(s, selector: "#slot", mode: .Inner, event_id: "e1", retry_duration_ms: 1500).data
+        let n = s.len()
+        for k in 0..=n {
+            if !s.is_char_boundary(k) { continue }
+            let left = s[0..k]
+            let right = s[k..n]
+
+            let bw = std.text.Builder.new()
+            let fw = datastar.begin_patch_elements(mut bw, selector: "#slot", mode: .Inner, event_id: "e1", retry_duration_ms: 1500)
+            fw.push(mut bw, left)
+            fw.push(mut bw, "")
+            fw.push(mut bw, right)
+            fw.finish(mut bw)
+            assert bw.finish() == expected_wire
+
+            let bd = std.text.Builder.new()
+            let fd = datastar.begin_patch_elements_data(mut bd, selector: "#slot", mode: .Inner, event_id: "e1", retry_duration_ms: 1500)
+            fd.push(mut bd, left)
+            fd.push(mut bd, "")
+            fd.push(mut bd, right)
+            fd.finish(mut bd)
+            assert bd.finish() == expected_data
+        }
+    }
+
+    // Empty push on fresh frame emits no elements line
+    let b_empty = std.text.Builder.new()
+    let f_empty = datastar.begin_patch_elements(mut b_empty)
+    f_empty.push(mut b_empty, "")
+    f_empty.push_escaped(mut b_empty, "")
+    f_empty.finish(mut b_empty)
+    assert b_empty.finish() == datastar.patch_elements_str("")
+
+    // mode: .Remove suppresses all chunk pushes
+    let b_rem = std.text.Builder.new()
+    let f_rem = datastar.begin_patch_elements(mut b_rem, selector: "#gone", mode: .Remove)
+    f_rem.push(mut b_rem, "<div>ignored</div>")
+    f_rem.push_escaped(mut b_rem, "<ignored>&")
+    f_rem.finish(mut b_rem)
+    assert b_rem.finish() == datastar.remove_elements_str("#gone")
+
+    // push_escaped parity against push(esc_html(s)) across splits
+    let raw_text = "<a \"q\" 'é'>&1\r\nline2\rline3\n"
+    let b_ref = std.text.Builder.new()
+    let f_ref = datastar.begin_patch_elements(mut b_ref, selector: "#out", mode: .Inner)
+    f_ref.push(mut b_ref, datastar.esc_html(raw_text))
+    f_ref.finish(mut b_ref)
+    let ref_wire = b_ref.finish()
+
+    let rn = raw_text.len()
+    for k in 0..=rn {
+        if !raw_text.is_char_boundary(k) { continue }
+        let be = std.text.Builder.new()
+        let fe = datastar.begin_patch_elements(mut be, selector: "#out", mode: .Inner)
+        fe.push_escaped(mut be, raw_text[0..k])
+        fe.push_escaped(mut be, "")
+        fe.push_escaped(mut be, raw_text[k..rn])
+        fe.finish(mut be)
+        assert be.finish() == ref_wire
+    }
+
+    // errdefer abort on error exit
+    let b_err = std.text.Builder.new()
+    let failed: Option<()> = try { write_frame_may_fail(mut b_err, true)? }
+    assert failed is .None
+    write_frame_may_fail(mut b_err, false)?
+}
+
+test "fail-fast validators across both layers" {
     // Missing root ID (child ID must not false-positive)
-    let child_only: Option<str> = try { datastar.try_patch_elements_event("<div><span id=\"inner\">hi</span></div>", datastar.PatchElementsOptions {})? }
+    let child_only: Option<str> = try { datastar.try_patch_elements_str("<div><span id=\"inner\">hi</span></div>")? }
     assert child_only is .None
-    let bad_remove: Option<str> = try { datastar.try_patch_elements_event("<div>x</div>", datastar.PatchElementsOptions { mode: .Remove, selector: "#a" })? }
+    let bad_remove: Option<str> = try { datastar.try_patch_elements_str("<div>x</div>", mode: .Remove, selector: "#a")? }
     assert bad_remove is .None
-    let bad_empty: Option<str> = try { datastar.try_patch_elements_event("  ", datastar.PatchElementsOptions { mode: .Inner, selector: "#a" })? }
+    let bad_empty: Option<str> = try { datastar.try_patch_elements_str("  ", mode: .Inner, selector: "#a")? }
     assert bad_empty is .None
-    let bad_vt_remove: Option<str> = try { datastar.try_patch_elements_event("", datastar.PatchElementsOptions { mode: .Remove, selector: "#a", use_view_transition: true })? }
+    let bad_vt_remove: Option<str> = try { datastar.try_patch_elements_str("", mode: .Remove, selector: "#a", use_view_transition: true)? }
     assert bad_vt_remove is .None
-    let bad_vt_sel: Option<datastar.SseEvent> = try { datastar.try_patch_elements_sse_event("<div id=\"a\">x</div>", datastar.PatchElementsOptions { view_transition_selector: "#main" })? }
+    let bad_vt_sel: Option<datastar.SseEvent> = try { datastar.try_patch_elements_event("<div id=\"a\">x</div>", view_transition_selector: "#main")? }
     assert bad_vt_sel is .None
 
     // Signals validation
-    let bad_sig_null: Option<str> = try { datastar.try_patch_signals_event("null", datastar.PatchSignalsOptions {})? }
+    let bad_sig_null: Option<str> = try { datastar.try_patch_signals_str("null")? }
     assert bad_sig_null is .None
-    let bad_sig_arr: Option<datastar.SseEvent> = try { datastar.try_patch_signals_sse_event("[1,2]", datastar.PatchSignalsOptions {})? }
+    let bad_sig_arr: Option<datastar.SseEvent> = try { datastar.try_patch_signals_event("[1,2]")? }
     assert bad_sig_arr is .None
-    let bad_sig_json: Option<str> = try { datastar.try_patch_signals_event("{bad", datastar.PatchSignalsOptions {})? }
+    let bad_sig_json: Option<str> = try { datastar.try_patch_signals_str("{bad")? }
     assert bad_sig_json is .None
 
     // ExecuteScript validation + attr escaping
-    let bad_attr: Option<str> = try { datastar.try_execute_script_event("x()", datastar.ExecuteScriptOptions { attributes: [("data-x y", "1")] })? }
+    let bad_attr: Option<str> = try { datastar.try_execute_script_str("x()", attributes: [("data-x y", "1")])? }
     assert bad_attr is .None
-    let bad_dup: Option<datastar.SseEvent> = try { datastar.try_execute_script_sse_event("x()", datastar.ExecuteScriptOptions { auto_remove: true, attributes: [("data-effect", "foo")] })? }
+    let bad_dup: Option<datastar.SseEvent> = try { datastar.try_execute_script_event("x()", auto_remove: true, attributes: [("data-effect", "foo")])? }
     assert bad_dup is .None
-    let bad_empty_js: Option<str> = try { datastar.try_execute_script_event("   ", datastar.ExecuteScriptOptions {})? }
+    let bad_empty_js: Option<str> = try { datastar.try_execute_script_str("   ")? }
     assert bad_empty_js is .None
-    let w5 = datastar.SseWriter.new()
-    w5.execute_script("x()", datastar.ExecuteScriptOptions { attributes: [("data-x", "a\"b")] })
-    assert w5.finish().contains("data-x=\"a&quot;b\"")
+    let b5 = std.text.Builder.new()
+    datastar.execute_script(mut b5, "x()", attributes: [("data-x", "a\"b")])
+    assert b5.finish().contains("data-x=\"a&quot;b\"")
 
     // JSON helpers
     assert datastar.is_valid_json("{\"a\":1}\n  ")
@@ -374,7 +493,7 @@ test "fail-fast validators across all three layers" {
     assert !datastar.is_json_object("[1,2]")
     assert !datastar.is_json_object("null")
 
-    // Action helpers, headers, CSP nonce, esc_html
+    // Action helpers, headers, CSP nonce, esc_html, esc_attr_val
     assert datastar.sse_headers().len() == 4
     assert datastar.sse_headers_no_transform().len() == 4
     let jh = datastar.script_headers()
@@ -391,6 +510,8 @@ test "fail-fast validators across all three layers" {
     assert datastar.try_csp_nonce_attr("n\"1")? == "data-nonce=\"n&quot;1\""
     assert datastar.esc_html("plain") == "plain"
     assert datastar.esc_html("<a \"x\" 'é'>&") == "&lt;a &quot;x&quot; &#39;é&#39;&gt;&amp;"
+    assert datastar.esc_attr_val("plain") == "plain"
+    assert datastar.esc_attr_val("<\"é\">&") == "&lt;&quot;é&quot;&gt;&amp;"
 }
 
 test "derive datastar.Signals emits SignalName handles and signals_from helpers" {

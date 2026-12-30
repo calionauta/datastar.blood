@@ -35,8 +35,8 @@ pub fn ElementId.parse(id: str) -> ElementId fails { DatastarError } {
     if t.starts_with("#") {
         fail DatastarError.invalid_element_id("element ID '$t' must not start with '#'")
     }
-    let raw = std.bytes.of_str(t)
-    for b in raw.view_of() {
+    let bytes: [u8] = t
+    for b in bytes {
         if b == ' ' || b == '\t' || b == '\n' || b == '\r' {
             fail DatastarError.invalid_element_id("element ID '$t' must not contain whitespace")
         }
@@ -88,8 +88,7 @@ pub fn SignalName.parse(name: str) -> SignalName fails { DatastarError } {
         if part.is_empty() {
             fail DatastarError.invalid_signal_name("signal name '$t' contains an empty path segment")
         }
-        let pb = std.bytes.of_str(part)
-        let pv = pb.view_of()
+        let pv: [u8] = part
         if !is_sig_start(pv[0]) {
             fail DatastarError.invalid_signal_name("signal segment '$part' in '$t' must start with [A-Za-z_$$]")
         }
@@ -116,47 +115,32 @@ pub fn SignalName.ref_expr(s: SignalName) -> str {
 /// Escape `&`, `"`, `<`, `>` for a double-quoted HTML attribute value.
 /// Returns the input untouched when it needs no escaping (the common case).
 pub fn esc_attr_val(s: str) -> str {
-    let raw = std.bytes.of_str(s)
-    let probe = raw.view_of()
-    let needs = false
-    let i: u64 = 0
-    while i < probe.len() {
-        let c = probe[i]
-        if c == '&' || c == '"' || c == '<' || c == '>' { needs = true; break }
-        i += 1
-    }
-    if !needs { return s.clone() }
+    let bytes: [u8] = s
+    let n = bytes.len()
+    let i = std.bytes.find_stop_nibble(bytes, 0u64, n, ATTR_ESC_LO, ATTR_ESC_HI)
+    if i == n { return s.clone() }
     let b = std.text.Builder.new()
-    let n = probe.len()
-    i = 0
+    let span: u64 = 0
     while i < n {
-        let c = probe[i]
-        match c {
+        if i > span { b.push_utf8_lossy(bytes[span..i]) }
+        match bytes[i] {
             '&' => b.push_str("&amp;")
             '"' => b.push_str("&quot;")
             '<' => b.push_str("&lt;")
-            '>' => b.push_str("&gt;")
-            ch if ch < 128u8 => b.push_byte(ch)
-            _ => {
-                let start = i
-                i += 1
-                while i < n && (probe[i] & 0xc0u8) == 0x80u8 {
-                    i += 1
-                }
-                b.push_utf8_lossy(probe[start..i])
-                continue
-            }
+            _ => b.push_str("&gt;")
         }
-        i += 1
+        span = i + 1
+        i = std.bytes.find_stop_nibble(bytes, span, n, ATTR_ESC_LO, ATTR_ESC_HI)
     }
+    if n > span { b.push_utf8_lossy(bytes[span..n]) }
     b.finish()
 }
 
 /// True when `name` is a safe HTML attribute name (`data-on:click`, `aria-label`, `@x`).
 pub fn is_html_attr_name(name: str) -> bool {
     if std.text.len(name) == 0 { return false }
-    let raw = std.bytes.of_str(name)
-    for b in raw.view_of() {
+    let bytes: [u8] = name
+    for b in bytes {
         if !is_attr_name_byte(b) { return false }
     }
     true

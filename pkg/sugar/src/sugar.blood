@@ -165,11 +165,11 @@ pub fn intl_number(expr: str, locale: str, options_json: str) -> str fails { dat
         fail datastar.DatastarError.empty_argument("intl_number needs a non-empty JS expression")
     }
     let loc = if locale.trim().is_empty() { "undefined" } else { "'${datastar.escape_js_single(locale)}'" }
-    let opts = if options_json.trim().is_empty() { "{}" } else { options_json.clone() }
-    if !datastar.is_json_object(opts) {
+    let options = if options_json.trim().is_empty() { "{}" } else { options_json.clone() }
+    if !datastar.is_json_object(options) {
         fail datastar.DatastarError.invalid_json("intl_number options must be a JSON object literal")
     }
-    "new Intl.NumberFormat($loc, $opts).format(Number($expr))"
+    "new Intl.NumberFormat($loc, $options).format(Number($expr))"
 }
 
 /// `Intl.DateTimeFormat` expression with optional locale and JSON options object.
@@ -178,9 +178,9 @@ pub fn intl_datetime(expr: str, locale: str, options_json: str) -> str fails { d
         fail datastar.DatastarError.empty_argument("intl_datetime needs a non-empty JS expression")
     }
     let loc = if locale.trim().is_empty() { "undefined" } else { "'${datastar.escape_js_single(locale)}'" }
-    let opts = if options_json.trim().is_empty() { "{}" } else { options_json.clone() }
-    if !datastar.is_json_object(opts) {
+    let options = if options_json.trim().is_empty() { "{}" } else { options_json.clone() }
+    if !datastar.is_json_object(options) {
         fail datastar.DatastarError.invalid_json("intl_datetime options must be a JSON object literal")
     }
-    "new Intl.DateTimeFormat($loc, $opts).format($expr)"
+    "new Intl.DateTimeFormat($loc, $options).format($expr)"
 }
