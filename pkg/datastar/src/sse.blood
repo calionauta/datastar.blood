@@ -126,15 +126,10 @@ priv fn push_one_line(mut buf: std.text.Builder, s: str) {
     push_sanitized_ctrl(mut buf, s, true)
 }
 
-priv fn push_esc_attr_into(mut buf: std.text.Builder, s: str) {
-    let bytes: [u8] = s
+priv fn push_esc_attr_from(mut buf: std.text.Builder, bytes: [u8], first_hit: u64) {
     let n = bytes.len()
-    let i = std.bytes.find_stop_nibble(bytes, 0u64, n, ATTR_ESC_LO, ATTR_ESC_HI)
-    if i == n {
-        buf.push_str(s)
-        return
-    }
     let span: u64 = 0
+    let i = first_hit
     while i < n {
         if i > span { buf.push_utf8_lossy(bytes[span..i]) }
         match bytes[i] {
@@ -147,6 +142,17 @@ priv fn push_esc_attr_into(mut buf: std.text.Builder, s: str) {
         i = std.bytes.find_stop_nibble(bytes, span, n, ATTR_ESC_LO, ATTR_ESC_HI)
     }
     if n > span { buf.push_utf8_lossy(bytes[span..n]) }
+}
+
+priv fn push_esc_attr_into(mut buf: std.text.Builder, s: str) {
+    let bytes: [u8] = s
+    let n = bytes.len()
+    let hit = std.bytes.find_stop_nibble(bytes, 0u64, n, ATTR_ESC_LO, ATTR_ESC_HI)
+    if hit == n {
+        buf.push_str(s)
+        return
+    }
+    push_esc_attr_from(mut buf, bytes, hit)
 }
 
 priv fn push_sse_header(mut buf: std.text.Builder, ev_name: str, event_id: str, retry_ms: i64) {
@@ -549,6 +555,22 @@ pub fn ElementsFrame.push_escaped(mut f: ElementsFrame, mut buf: std.text.Builde
         frame_open_line(mut f, mut buf)
         buf.push_utf8_lossy(bytes[span..n])
     }
+}
+
+/// Write a decimal `u64` directly into an open frame without allocating a string.
+pub fn ElementsFrame.push_u64(mut f: ElementsFrame, mut buf: std.text.Builder, value: u64) {
+    if f.suppress { return }
+    f.pending_cr = false
+    frame_open_line(mut f, mut buf)
+    buf.push_u64(value)
+}
+
+/// Write a decimal `i64` directly into an open frame without allocating a string.
+pub fn ElementsFrame.push_i64(mut f: ElementsFrame, mut buf: std.text.Builder, value: i64) {
+    if f.suppress { return }
+    f.pending_cr = false
+    frame_open_line(mut f, mut buf)
+    buf.push_i64(value)
 }
 
 /// Close an open frame and emit the trailing SSE boundary newline when in wire mode.

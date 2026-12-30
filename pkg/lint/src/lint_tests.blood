@@ -191,6 +191,9 @@ test "security lint rules block unsafe urls and srcdoc while allowing image data
         if f.code == "UNSAFE_URL_ATTR" { ent_hits += 1 }
     }
     assert ent_hits == 5
+    let url_help = datastar.lint.code_help("UNSAFE_URL_ATTR")
+    assert url_help.contains("html.Url.parse")
+    assert !url_help.contains("web.safe")
 }
 
 test "ORPHAN_HTML_TARGET fires on full documents and skips partial fragments" {

@@ -486,7 +486,7 @@ priv fn check_security_attr(
             a.col,
             lower_name,
             "unsafe '$sc:' URL scheme in '$lower_name' on <$tag>",
-            "Validate URLs (for example with web.safe.SafeUrl.parse or SafeUrl.local)",
+            "Validate URLs (for example with html.Url.parse or html.Url.parse_local)",
         ))
     } else if sc == "data" {
         let is_img_ok = ((tag == "img" && lower_name == "src") || (tag == "link" && lower_name == "href"))

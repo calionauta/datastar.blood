@@ -28,7 +28,7 @@ pub fn bench_datastar_js_etag(mut b: std.perf.Bencher) -> u64 {
     acc
 }
 
-pub fn bench_write_patch_elements(mut b: std.perf.Bencher) -> u64 {
+pub fn bench_patch_elements(mut b: std.perf.Bencher) -> u64 {
     let acc: u64 = 0
     while b.step() {
         let buf = std.text.Builder.new()
@@ -39,7 +39,7 @@ pub fn bench_write_patch_elements(mut b: std.perf.Bencher) -> u64 {
     acc
 }
 
-pub fn bench_write_patch_elements_loop100(mut b: std.perf.Bencher) -> u64 {
+pub fn bench_patch_elements_loop100(mut b: std.perf.Bencher) -> u64 {
     let acc: u64 = 0
     while b.step() {
         let buf = std.text.Builder.new()
@@ -172,9 +172,9 @@ pub fn bench_table100_immediate_frame(mut b: std.perf.Bencher) -> u64 {
                 f.push(mut buf, "<td>")
                 f.push_escaped(mut buf, SAMPLE_CELL)
                 f.push(mut buf, " ")
-                buf.push_u64(r)
+                f.push_u64(mut buf, r)
                 f.push(mut buf, ":")
-                buf.push_u64(c)
+                f.push_u64(mut buf, c)
                 f.push(mut buf, "</td>")
             }
             f.push(mut buf, "</tr>")

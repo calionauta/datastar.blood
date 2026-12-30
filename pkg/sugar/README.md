@@ -9,7 +9,7 @@ Each helper emits standard core attributes (`data-init`, `data-effect`, `style`)
 ## Installation
 
 ```sh
-blood pkg add github:calionauta/datastar.blood@v0.11.0 --name datastar.sugar --path pkg/sugar
+blood pkg add github:calionauta/datastar.blood@v0.11.1 --name datastar.sugar --path pkg/sugar
 blood pkg lock
 ```
 
@@ -18,7 +18,7 @@ Or in `package.blood`:
 ```blood
 Dep {
     name: "datastar.sugar"
-    source: .Git { url: "https://github.com/calionauta/datastar.blood.git", tag: "v0.11.0", path: "pkg/sugar" }
+    source: .Git { url: "https://github.com/calionauta/datastar.blood.git", tag: "v0.11.1", path: "pkg/sugar" }
     caps: []
 }
 ```

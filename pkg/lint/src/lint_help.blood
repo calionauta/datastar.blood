@@ -97,7 +97,7 @@ pub fn code_help(code: str) -> str {
         "ALLOW_REDUNDANT_CORE" =>
             "ALLOW_REDUNDANT_CORE: LintConfig.allowed_data_attrs lists a built-in core Datastar attribute (such as data-nonce). Remove it so config stays minimal and accurate."
         "UNSAFE_URL_ATTR" =>
-            "UNSAFE_URL_ATTR: a URL attribute (href, src, action, formaction, poster, cite, xlink:href) uses a dangerous scheme (javascript:, vbscript:, or non-image data:). Validate URLs with web.safe.SafeUrl.parse/local or restrict data: strictly to image/* on <img>/<link>."
+            "UNSAFE_URL_ATTR: a URL attribute (href, src, action, formaction, poster, cite, xlink:href) uses a dangerous scheme (javascript:, vbscript:, or non-image data:). Validate URLs with html.Url.parse / html.Url.parse_local (or datastar.is_local_path) or restrict data: strictly to image/* on <img>/<link>."
         "UNSAFE_SRCDOC" =>
             "UNSAFE_SRCDOC: srcdoc embeds raw HTML inside a frame and bypasses normal escaping. Remove srcdoc and serve escaped or isolated content from a dedicated route."
         "ORPHAN_HTML_TARGET" =>
