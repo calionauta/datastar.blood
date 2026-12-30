@@ -620,3 +620,19 @@ test "error formatting and SignalName/ElementId/Selector validation" {
     assert msg.starts_with("[ERROR] PATCH_SELECTOR_EMPTY:")
     assert msg.contains("| fix:")
 }
+
+test "linear ElementsFrame boxes and unboxes via std.Box.into_inner" {
+    let buf = std.text.Builder.new()
+    let frame = datastar.begin_patch_elements(mut buf, datastar.PatchElementsOptions {
+        selector: "#boxed",
+        mode: .Inner,
+    })
+    let boxed = std.Box.new<datastar.ElementsFrame>(move frame)
+    assert !std.Box.is_empty(boxed)
+    let moved_box = move boxed
+    let unboxed = std.Box.into_inner(move moved_box)
+    unboxed.push(mut buf, "<span>ok</span>")
+    unboxed.finish(mut buf)
+    let wire = buf.finish()
+    assert wire == "event: datastar-patch-elements\ndata: selector #boxed\ndata: mode inner\ndata: elements <span>ok</span>\n\n"
+}

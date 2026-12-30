@@ -7,7 +7,7 @@ Write plain HTML in loops directly into a `std.text.Builder` or stream straight 
 ## Installation
 
 ```sh
-blood pkg add github:calionauta/datastar.blood@v0.11.1 --name datastar --path pkg/datastar
+blood pkg add github:calionauta/datastar.blood@v0.11.2 --name datastar --path pkg/datastar
 blood pkg lock
 ```
 
@@ -16,7 +16,7 @@ Or in `package.blood`:
 ```blood
 Dep {
     name: "datastar"
-    source: .Git { url: "https://github.com/calionauta/datastar.blood.git", tag: "v0.11.1", path: "pkg/datastar" }
+    source: .Git { url: "https://github.com/calionauta/datastar.blood.git", tag: "v0.11.2", path: "pkg/datastar" }
     caps: []
 }
 ```
@@ -141,6 +141,19 @@ Measured on this Linux `x86_64` host (`blood 0.0.28`, `blood bench --samples 30`
 | Sugar (`Redirect`, `ReplaceURL`, `ConsoleLog`, `ConsoleError`, `DispatchCustomEvent`) | `redirect`, `redirect_local`, `try_redirect_local`, `replace_url`, `console_log`, `console_error`, `dispatch_custom_event` |
 | Action helpers (`GetSSE`..`DeleteSSE`) + CSP nonce | `get_sse`..`delete_sse`, `csp_nonce_attr`, `try_csp_nonce_attr` |
 | Embedded JS client bundle (`datastar.js` v1.0.5) | `DATASTAR_JS`, `datastar_js()`, `DATASTAR_JS_HASH`, `DATASTAR_JS_ETAG`, `script_headers()` |
+
+### Optional Server-Side Brotli Compression (Blood `0.0.26+`)
+
+`pkg/datastar` stays strictly `deps: []`, `caps: []`. On the HTTP server side, pair buffered responses with Blood's official `pkg/brotli` (`source: .Blood`, `caps: []`) — for example when serving `DATASTAR_JS` or compressed HTML/SSE payloads:
+
+```blood
+// In your HTTP server package (not pkg/datastar):
+let compressed = brotli.compress_with(
+    std.bytes.of_str(datastar.DATASTAR_JS).view_of(),
+    brotli.EncodeOptions { quality: 5, window_log: 22 },
+)?
+// Return with Content-Encoding: br, Vary: Accept-Encoding, and ETag: datastar.DATASTAR_JS_ETAG
+```
 
 ## Optional Workspace Packages & Companion Repos
 
