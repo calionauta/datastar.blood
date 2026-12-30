@@ -1,10 +1,10 @@
 namespace datastar
 
 /// `@derive(datastar.Signals)` on a struct emits a companion `TypeName.Signals` struct
-/// with one `datastar.SignalName` field per target field, plus `TypeName.Signals.of(value)`
-/// returning it. Reading `refs.<field>` is then checked by the compiler: a misspelt
-/// signal name cannot compile.
-@deriver(datastar.derive_signals, outputs: ["struct {T}.Signals", "fn {T}.Signals.of"], uses: [datastar.SignalName, datastar.signal_const])
+/// with one `datastar.SignalName` field per target field, plus `TypeName.Signals.new()`
+/// (zero-arg) and `TypeName.Signals.of(value)`. Reading `refs.<field>` is then checked by
+/// the compiler: a misspelt signal name cannot compile.
+@deriver(datastar.derive_signals, outputs: ["struct {T}.Signals", "fn {T}.Signals.new", "fn {T}.Signals.of"], uses: [datastar.SignalName, datastar.signal_const])
 pub trait Signals {}
 
 priv fn ds_refuse(field: str, reason: str) -> std.meta.Refused {
@@ -49,7 +49,15 @@ priv fn ds_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Ref
         )
         inits.push(std.meta.FieldInit { name: f.name.clone(), value: val })
     }
-    let body: std.meta.Expr = std.meta.push_expr(
+    let body_new: std.meta.Expr = std.meta.push_expr(
+        mut b,
+        std.meta.ExprNode.StructInit {
+            ty: std.meta.emitted_def(0u64),
+            type_args: std.Vec.new<std.meta.Ty>(),
+            fields: inits.clone(),
+        },
+    )
+    let body_of: std.meta.Expr = std.meta.push_expr(
         mut b,
         std.meta.ExprNode.StructInit {
             ty: std.meta.emitted_def(0u64),
@@ -67,12 +75,20 @@ priv fn ds_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Ref
     std.meta.items(b, [
         std.meta.Item.Struct { name: companion_name.clone(), fields: sfields },
         std.meta.Item.Fn {
+            name: companion_name.concat(".new"),
+            params: [],
+            return_type: companion_ty,
+            needs: std.Vec.new<std.meta.Ty>(),
+            overflow: .Default,
+            body: body_new,
+        },
+        std.meta.Item.Fn {
             name: companion_name.concat(".of"),
             params: [self_param],
             return_type: companion_ty,
             needs: std.Vec.new<std.meta.Ty>(),
             overflow: .Default,
-            body,
+            body: body_of,
         },
     ])
 }

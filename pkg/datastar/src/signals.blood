@@ -7,66 +7,57 @@ priv fn hex_val(b: u8) -> Option<u8> {
     else { .None }
 }
 
-priv fn slice_eq_bytes(a: [u8], start: u64, end: u64, target: [u8]) -> bool {
-    let len = end - start
-    if len != target.len() { return false }
-    let i: u64 = 0
-    while i < len {
-        if a[start + i] != target[i] { return false }
-        i += 1
-    }
-    true
-}
-
-priv fn decode_percent_into(mut out: std.bytes.Bytes, probe: [u8]) {
+@overflow(wrap)
+priv fn decode_percent_from(probe: [u8], hit: u64) -> str {
     let n = probe.len()
-    let i: u64 = 0
+    let out = std.bytes.Bytes.with_capacity(n)
+    if hit > 0u64 { out.push_bytes(probe[0u64..hit]) }
+    let i = hit
     while i < n {
         let b = probe[i]
         if b == '+' {
             out.push_byte(' ')
-            i += 1
-        } else if b == '%' && i + 2 < n {
-            match (hex_val(probe[i + 1]), hex_val(probe[i + 2])) {
+            i += 1u64
+        } else if b == '%' && i + 2u64 < n {
+            match (hex_val(probe[i + 1u64]), hex_val(probe[i + 2u64])) {
                 (.Some(hi), .Some(lo)) => {
                     out.push_byte((hi << 4) | lo)
-                    i += 3
+                    i += 3u64
                 }
                 _ => {
                     out.push_byte(b)
-                    i += 1
+                    i += 1u64
                 }
             }
         } else {
             out.push_byte(b)
-            i += 1
+            i += 1u64
         }
     }
+    out.into_str_lossy()
 }
 
 priv fn url_decode_bytes(probe: [u8]) -> str {
     let n = probe.len()
-    if std.bytes.find_byte2(probe, 0u64, n, '%', '+') == n {
+    let hit = std.bytes.find_byte2(probe, 0u64, n, '%', '+')
+    if hit == n {
         return std.text.from_utf8_lossy(probe)
     }
-    let out = std.bytes.Bytes.with_capacity(n)
-    decode_percent_into(mut out, probe)
-    out.into_str_lossy()
+    decode_percent_from(probe, hit)
 }
 
 /// Decode a URL-encoded query component (`%XX` and `+` -> space).
 pub fn url_decode(s: str) -> str {
     let probe: [u8] = s
     let n = probe.len()
-    if std.bytes.find_byte2(probe, 0u64, n, '%', '+') == n { return s.clone() }
-    let out = std.bytes.Bytes.with_capacity(n)
-    decode_percent_into(mut out, probe)
-    out.into_str_lossy()
+    let hit = std.bytes.find_byte2(probe, 0u64, n, '%', '+')
+    if hit == n { return s.clone() }
+    decode_percent_from(probe, hit)
 }
 
 priv fn key_matches(bytes: [u8], start: u64, eq: u64, key_bytes: [u8], key: str) -> bool {
     if std.bytes.find_byte2(bytes, start, eq, '%', '+') == eq {
-        return slice_eq_bytes(bytes, start, eq, key_bytes)
+        return std.bytes.eq(bytes[start..eq], key_bytes)
     }
     url_decode_bytes(bytes[start..eq]) == key
 }
@@ -94,60 +85,54 @@ pub fn query_param(query: [u8], key: str) -> Option<str> {
 /// Returns true when the `Datastar-Request` header equals `"true"` (case-insensitive).
 pub fn is_datastar_request_header(header_val: Option<str>) -> bool {
     match header_val {
-        .Some(v) => ascii_lower(v.trim()) == "true"
+        .Some(v) => {
+            let t = std.bytes.trim_ascii(v)
+            std.bytes.eq_ignore_ascii_case(t, 0u64, t.len(), "true")
+        }
         .None => false
     }
 }
 
-priv fn trailing_ws_only(src: [u8], from: u64) -> bool {
-    let i = from
-    while i < src.len() {
-        let b = src[i]
-        if b != ' ' && b != '\t' && b != '\n' && b != '\r' { return false }
-        i += 1
-    }
-    true
+@budget(max_heap_allocs: 0)
+priv fn is_ascii_ws_only(src: [u8]) -> bool {
+    std.bytes.trim_ascii(src).len() == 0u64
 }
 
-priv fn is_ascii_ws_only(src: [u8]) -> bool {
-    trailing_ws_only(src, 0u64)
+@inline
+priv fn skip_single_json_value(s: [u8]) -> bool {
+    let n = s.len()
+    let c = std.json.Cursor.new(s)
+    try {
+        c.skip_value()?
+        std.json.skip_ws(s, c.offset()) == n
+    } catch {
+        std.json.Bad { .. } => false
+    }
 }
 
 /// Validate that `s` is exactly one well-formed JSON value (trailing whitespace allowed).
 /// Pure cursor pass: no tree or pretty-printed copy is allocated.
 pub fn is_valid_json(s: [u8]) -> bool {
-    let c = std.json.Cursor.new(s)
-    try {
-        let k = c.kind()?
-        match k {
-            .Null | .Bool | .Number | .Str | .Array | .Object => {}
-        }
-        c.skip_value()?
-        c.at_end() || trailing_ws_only(s, c.offset())
-    } catch {
-        std.json.Bad { .. } => false
-    }
+    let at = std.json.skip_ws(s, 0u64)
+    if at >= s.len() { return false }
+    skip_single_json_value(s)
 }
 
 /// Validate that `s` is exactly one JSON object (`{...}`), nothing else.
 pub fn is_json_object(s: [u8]) -> bool {
-    let c = std.json.Cursor.new(s)
-    try {
-        let k = c.kind()?
-        match k {
-            .Object => {}
-            _ => return false
-        }
-        c.skip_value()?
-        c.at_end() || trailing_ws_only(s, c.offset())
-    } catch {
-        std.json.Bad { .. } => false
-    }
+    let at = std.json.skip_ws(s, 0u64)
+    if at >= s.len() || s[at] != '{' { return false }
+    skip_single_json_value(s)
 }
 
 priv fn is_query_signal_method(method: str) -> bool {
-    let m = ascii_upper(method.trim())
-    m == "GET" || m == "DELETE" || m == "HEAD"
+    let m = std.bytes.trim_ascii(method)
+    match m.len() {
+        3u64 => std.bytes.eq_ignore_ascii_case(m, 0u64, 3u64, "GET")
+        4u64 => std.bytes.eq_ignore_ascii_case(m, 0u64, 4u64, "HEAD")
+        6u64 => std.bytes.eq_ignore_ascii_case(m, 0u64, 6u64, "DELETE")
+        _ => false
+    }
 }
 
 /// Extract raw Datastar signal JSON string without validating it:
@@ -166,7 +151,7 @@ pub fn read_signals_raw(method: str, query: [u8], body: [u8]) -> str {
 pub fn read_signals_json(method: str, query: [u8], body: [u8]) -> str fails { DatastarError } {
     if is_query_signal_method(method) {
         let raw = query_param(query, DATASTAR_KEY) ?? ""
-        if raw.trim().is_empty() {
+        if is_ascii_ws_only(raw) {
             fail DatastarError.missing_signals("missing Datastar signals payload")
         }
         if !is_valid_json(raw) {
@@ -188,7 +173,7 @@ pub fn read_signals_json(method: str, query: [u8], body: [u8]) -> str fails { Da
 pub fn read_signals<T: std.Json>(method: str, query: [u8], body: [u8]) -> T fails { DatastarError } {
     if is_query_signal_method(method) {
         let raw = query_param(query, DATASTAR_KEY) ?? ""
-        if raw.trim().is_empty() {
+        if is_ascii_ws_only(raw) {
             fail DatastarError.missing_signals("missing Datastar signals payload")
         }
         return try {
@@ -207,12 +192,31 @@ pub fn read_signals<T: std.Json>(method: str, query: [u8], body: [u8]) -> T fail
     }
 }
 
+priv fn build_signals_attr<T: std.Json>(prefix: str, value: T) -> str {
+    let scratch: [u8; 256] = [0u8; 256]
+    let need: u64 = 0u64
+    std.Json.to_json(value, mut scratch, mut need)
+    if need <= 256u64 {
+        let b = std.bytes.Bytes.with_capacity(prefix.len() + need + 32u64)
+        b.push_str(prefix)
+        push_esc_attr_bytes(mut b, scratch[0..need])
+        b.push_byte('"')
+        return b.into_str_lossy()
+    }
+    let enc = std.json.encode<T>(value)
+    let b = std.bytes.Bytes.with_capacity(prefix.len() + enc.len() + 32u64)
+    b.push_str(prefix)
+    push_esc_attr_bytes(mut b, enc)
+    b.push_byte('"')
+    b.into_str_lossy()
+}
+
 /// Emit `data-signals="<escaped JSON>"` seeded from any `@derive(std.Json)` value.
 pub fn signals_from<T: std.Json>(value: T) -> str {
-    "data-signals=\"${esc_attr_val(std.json.encode<T>(value))}\""
+    build_signals_attr<T>("data-signals=\"", value)
 }
 
 /// Emit `data-signals__ifmissing="<escaped JSON>"` seeded from any `@derive(std.Json)` value.
 pub fn signals_if_missing_from<T: std.Json>(value: T) -> str {
-    "data-signals__ifmissing=\"${esc_attr_val(std.json.encode<T>(value))}\""
+    build_signals_attr<T>("data-signals__ifmissing=\"", value)
 }

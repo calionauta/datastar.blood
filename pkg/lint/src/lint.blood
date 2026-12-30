@@ -234,43 +234,39 @@ pub fn format_findings(findings: Vec<Finding>) -> str {
     if findings.is_empty() {
         return "ok: no Datastar lint findings"
     }
-    let b = std.text.Builder.new()
+    let b = std.bytes.Bytes.with_capacity(findings.len() * 96u64)
     for f in findings {
         let loc = if f.line > 0 { "L${f.line}:${f.col} " } else { "" }
         b.push_str("[${f.severity.as_str()}] ${f.code} ${loc}${f.message}\n  fix: ${f.fix}\n")
     }
-    b.finish()
-}
-
-priv fn esc_json_str(s: str) -> str {
-    let raw = std.bytes.of_str(s)
-    let b = std.text.Builder.new()
-    b.push_byte('"')
-    for c in raw.view_of() {
-        match c {
-            '"' => b.push_str("\\\"")
-            '\\' => b.push_str("\\\\")
-            '\n' => b.push_str("\\n")
-            '\r' => b.push_str("\\r")
-            '\t' => b.push_str("\\t")
-            ch => b.push_byte(ch)
-        }
-    }
-    b.push_byte('"')
-    b.finish()
+    b.into_str_lossy()
 }
 
 /// Machine-readable JSON report for CI pipelines and AI agents.
 pub fn findings_to_json(findings: Vec<Finding>) -> str {
-    let b = std.text.Builder.new()
+    let b = std.bytes.Bytes.with_capacity(findings.len() * 160u64 + 2u64)
     b.push_byte('[')
     for i in 0..findings.len() {
         if i > 0 { b.push_byte(',') }
         let f = findings[i]
-        b.push_str("{\"code\":${esc_json_str(f.code)},\"severity\":${esc_json_str(f.severity.as_str())},\"line\":${f.line},\"col\":${f.col},\"message\":${esc_json_str(f.message)},\"fix\":${esc_json_str(f.fix)},\"help\":${esc_json_str(code_help(f.code))}}")
+        b.push_str("{\"code\":")
+        std.json.push_str(mut b, f.code)
+        b.push_str(",\"severity\":")
+        std.json.push_str(mut b, f.severity.as_str())
+        b.push_str(",\"line\":")
+        b.push_i64(f.line)
+        b.push_str(",\"col\":")
+        b.push_i64(f.col)
+        b.push_str(",\"message\":")
+        std.json.push_str(mut b, f.message)
+        b.push_str(",\"fix\":")
+        std.json.push_str(mut b, f.fix)
+        b.push_str(",\"help\":")
+        std.json.push_str(mut b, code_help(f.code))
+        b.push_byte('}')
     }
     b.push_byte(']')
-    b.finish()
+    b.into_str_lossy()
 }
 
 /// Fail with `DatastarError.lint_failed` carrying all formatted findings if any Error exists.

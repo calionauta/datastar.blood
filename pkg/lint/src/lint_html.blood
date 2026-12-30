@@ -27,10 +27,10 @@ priv fn push_unique(mut xs: Vec<str>, val: str) {
 }
 
 priv fn kebab_to_camel(s: str) -> str {
-    let raw = std.bytes.of_str(s)
-    let out = std.bytes.Bytes.new()
+    let bytes: [u8] = s
+    let out = std.bytes.Bytes.with_capacity(bytes.len())
     let upper_next = false
-    for b in raw.view_of() {
+    for b in bytes {
         if b == '-' {
             upper_next = true
         } else if upper_next {
@@ -40,9 +40,7 @@ priv fn kebab_to_camel(s: str) -> str {
             out.push_byte(b)
         }
     }
-    let tb = std.text.Builder.new()
-    tb.push_utf8_lossy(out.view_of())
-    tb.finish()
+    out.into_str_lossy()
 }
 
 priv fn is_ws(b: u8) -> bool {
@@ -73,10 +71,8 @@ priv fn min3(a: u64, b: u64, c: u64) -> u64 {
 
 /// Pure-Blood Levenshtein edit distance for Datastar attribute typo detection.
 pub fn edit_distance(a: str, b: str) -> u64 {
-    let ab = std.bytes.of_str(a)
-    let bb = std.bytes.of_str(b)
-    let av = ab.view_of()
-    let bv = bb.view_of()
+    let av: [u8] = a
+    let bv: [u8] = b
     let m = av.len()
     let n = bv.len()
     if m == 0 { return n }
@@ -380,8 +376,7 @@ priv fn match_named_ascii_entity(bytes: [u8], start: u64, n: u64) -> Option<(u8,
 
 priv fn decode_attr_entities_ascii(s: str) -> str {
     if !s.contains("&") { return s.clone() }
-    let raw = std.bytes.of_str(s)
-    let bytes = raw.view_of()
+    let bytes: [u8] = s
     let n = bytes.len()
     let out = std.bytes.Bytes.with_capacity(n)
     let i: u64 = 0u64
@@ -401,7 +396,7 @@ priv fn decode_attr_entities_ascii(s: str) -> str {
         out.push_byte(bytes[i])
         i += 1u64
     }
-    std.text.from_utf8_lossy(out.view_of())
+    out.into_str_lossy()
 }
 
 priv fn has_ctl_bytes(bytes: [u8]) -> bool {
@@ -419,16 +414,14 @@ priv fn is_url_attr(lower_name: str) -> bool {
 }
 
 priv fn extract_url_scheme(raw: str) -> Option<str> {
-    let s = raw.trim()
-    if s.is_empty() { return .None }
-    let bytes_buf = std.bytes.of_str(s)
-    let bytes = bytes_buf.view_of()
+    let bytes = std.bytes.trim_ascii(raw)
+    if bytes.len() == 0u64 { return .None }
     let scheme = std.bytes.Bytes.new()
     for b in bytes {
         if b <= 32u8 || b == 127u8 { continue }
         if b == '/' || b == '?' || b == '#' { return .None }
         if b == ':' {
-            return .Some(std.text.from_utf8_lossy(scheme.view_of()))
+            return .Some(scheme.into_str_lossy())
         }
         let lb = if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
         scheme.push_byte(lb)
@@ -441,10 +434,9 @@ priv fn has_data_image_mime(low: str, mime: str) -> bool {
 }
 
 priv fn is_safe_data_image_url(raw: str) -> bool {
-    let s = raw.trim()
-    let bytes_buf = std.bytes.of_str(s)
-    if has_ctl_bytes(bytes_buf.view_of()) { return false }
-    let low = datastar.ascii_lower(s)
+    let bytes = std.bytes.trim_ascii(raw)
+    if has_ctl_bytes(bytes) { return false }
+    let low = datastar.ascii_lower(std.text.from_utf8_lossy(bytes))
     has_data_image_mime(low, "svg+xml")
         || has_data_image_mime(low, "png")
         || has_data_image_mime(low, "jpeg")
@@ -537,8 +529,7 @@ priv fn append_orphan_html_targets(
 
 // bandage-ignore-next-line high-complexity -- single-pass HTML scanner keeps byte offset and line/column state together
 priv fn scan_html(html: str, cfg: LintConfig, run_rules: bool) -> (Vec<Finding>, HtmlSymbols) {
-    let raw = std.bytes.of_str(html)
-    let bytes = raw.view_of()
+    let bytes: [u8] = html
     let n = bytes.len()
     let i: u64 = 0
     let line: i64 = 1
@@ -958,18 +949,9 @@ priv fn scan_html(html: str, cfg: LintConfig, run_rules: bool) -> (Vec<Finding>,
         if tag == "script" || tag == "style" {
             let end_needle = "</$tag"
             let nl = end_needle.len()
-            let nb = std.bytes.of_str(end_needle)
-            let nv = nb.view_of()
             while i < n {
-                if i + nl < n && bytes[i] == '<' && bytes[i + 1] == '/' {
-                    let matched = for k in 0..nl {
-                        let cb = bytes[i + k]
-                        let lc = if cb >= 'A' && cb <= 'Z' { cb + 32 } else { cb }
-                        if lc != nv[k] {
-                            break false
-                        }
-                    } else { true }
-                    if matched { break }
+                if i + nl <= n && bytes[i] == '<' && bytes[i + 1] == '/' && std.bytes.eq_ignore_ascii_case(bytes, i, i + nl, end_needle) {
+                    break
                 }
                 if bytes[i] == '\n' { line += 1; col = 1 } else { col += 1 }
                 i += 1

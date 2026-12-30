@@ -61,7 +61,7 @@ pub linear struct ElementsFrame {
     priv suppress: bool,
 }
 
-// --- Low-level zero-copy `[u8]` SIMD `std.text.Builder` helpers ---
+// --- Low-level zero-copy `[u8]` SIMD `std.bytes.Bytes` helpers ---
 
 // Matches '&' (0x26), '"' (0x22), '<' (0x3C), '>' (0x3E) with zero false positives.
 priv const ATTR_ESC_LO: [u8; 16] = [0u8, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 2, 0, 2, 0]
@@ -70,6 +70,96 @@ priv const ATTR_ESC_HI: [u8; 16] = [0u8, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 
 // Matches '&' (0x26), '<' (0x3C), '>' (0x3E), '"' (0x22), '\'' (0x27), '\n' (0x0A), '\r' (0x0D).
 priv const ESC_LINE_LO: [u8; 16] = [0u8, 0, 1, 0, 0, 0, 1, 1, 0, 0, 4, 0, 2, 4, 2, 0]
 priv const ESC_LINE_HI: [u8; 16] = [4u8, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+
+@inline
+@overflow(wrap)
+priv fn find_line_break_fast(d: [u8], from: u64, to: u64) -> u64 {
+    if to - from < 16u64 {
+        let i = from
+        while i < to {
+            let b = d[i]
+            if b == '\n' || b == '\r' { return i }
+            i += 1u64
+        }
+        return to
+    }
+    std.bytes.find_byte2(d, from, to, '\n', '\r')
+}
+
+@inline
+@overflow(wrap)
+priv fn find_attr_esc_fast(d: [u8], from: u64, to: u64) -> u64 {
+    if to - from < 16u64 {
+        let i = from
+        while i < to {
+            let b = d[i]
+            if b <= '>' && (b == '&' || b == '"' || b == '<' || b == '>') { return i }
+            i += 1u64
+        }
+        return to
+    }
+    std.bytes.find_stop_nibble(d, from, to, ATTR_ESC_LO, ATTR_ESC_HI)
+}
+
+@inline
+@overflow(wrap)
+priv fn find_esc_line_fast(d: [u8], from: u64, to: u64) -> u64 {
+    if to - from < 16u64 {
+        let i = from
+        while i < to {
+            let b = d[i]
+            if b <= '>' && (b == '&' || b == '<' || b == '>' || b == '"' || b == '\'' || b == '\n' || b == '\r') {
+                return i
+            }
+            i += 1u64
+        }
+        return to
+    }
+    std.bytes.find_stop_nibble(d, from, to, ESC_LINE_LO, ESC_LINE_HI)
+}
+
+@overflow(wrap)
+priv fn push_esc_html_spare(mut w: std.bytes.SpareWriter, text: [u8], span0: u64, first_hit: u64, n: u64) {
+    if first_hit > span0 { w.push_bytes(text[span0..first_hit]) }
+    let i = first_hit
+    while i < n {
+        let b = text[i]
+        if b > '>' {
+            w.push(b)
+        } else {
+            match b {
+                '&' => w.push_bytes(b"&amp;")
+                '<' => w.push_bytes(b"&lt;")
+                '>' => w.push_bytes(b"&gt;")
+                '"' => w.push_bytes(b"&quot;")
+                '\'' => w.push_bytes(b"&#39;")
+                _ => w.push(b)
+            }
+        }
+        i += 1u64
+    }
+}
+
+@overflow(wrap)
+priv fn push_esc_attr_spare(mut w: std.bytes.SpareWriter, text: [u8], span0: u64, first_hit: u64, n: u64) {
+    if first_hit > span0 { w.push_bytes(text[span0..first_hit]) }
+    let i = first_hit
+    while i < n {
+        let b = text[i]
+        if b > '>' {
+            w.push(b)
+        } else {
+            match b {
+                '&' => w.push_bytes(b"&amp;")
+                '"' => w.push_bytes(b"&quot;")
+                '<' => w.push_bytes(b"&lt;")
+                '>' => w.push_bytes(b"&gt;")
+                _ => w.push(b)
+            }
+        }
+        i += 1u64
+    }
+}
 
 priv fn has_ctrl_break(probe: [u8]) -> bool {
     let n = probe.len()
@@ -135,27 +225,32 @@ priv fn push_esc_attr_from(mut buf: std.bytes.Bytes, bytes: [u8], first_hit: u64
             _ => buf.push_str("&gt;")
         }
         span = i + 1
-        i = std.bytes.find_stop_nibble(bytes, span, n, ATTR_ESC_LO, ATTR_ESC_HI)
+        i = find_attr_esc_fast(bytes, span, n)
     }
     if n > span { buf.push_bytes(bytes[span..n]) }
 }
 
-priv fn push_esc_attr_into(mut buf: std.bytes.Bytes, s: str) {
-    let bytes: [u8] = s
+@inline
+priv fn push_esc_attr_bytes(mut buf: std.bytes.Bytes, bytes: [u8]) {
     let n = bytes.len()
-    let hit = std.bytes.find_stop_nibble(bytes, 0u64, n, ATTR_ESC_LO, ATTR_ESC_HI)
+    let hit = find_attr_esc_fast(bytes, 0u64, n)
     if hit == n {
-        buf.push_str(s)
+        if n > 0u64 { buf.push_bytes(bytes) }
+        return
+    }
+    if n <= 1024u64 {
+        let max_add = hit + (n - hit) * 6u64
+        let _ = buf.write_spare(max_add, { mut w =>
+            push_esc_attr_spare(mut w, bytes, 0u64, hit, n)
+        })
         return
     }
     push_esc_attr_from(mut buf, bytes, hit)
 }
 
-priv fn push_sse_header(mut buf: std.bytes.Bytes, ev_name: str, event_id: str, retry_ms: i64) {
-    buf.push_str("event: ")
-    buf.push_str(ev_name)
-    buf.push_byte('\n')
-    if has_clean_id_bytes(event_id) {
+@inline
+priv fn push_sse_header_tail(mut buf: std.bytes.Bytes, event_id: str, retry_ms: i64) {
+    if !event_id.is_empty() && has_clean_id_bytes(event_id) {
         buf.push_str("id: ")
         push_clean_id(mut buf, event_id)
         buf.push_byte('\n')
@@ -168,6 +263,31 @@ priv fn push_sse_header(mut buf: std.bytes.Bytes, ev_name: str, event_id: str, r
     }
 }
 
+@inline
+priv fn push_sse_header_lit(mut buf: std.bytes.Bytes, event_line: str, event_id: str, retry_ms: i64) {
+    buf.push_str(event_line)
+    push_sse_header_tail(mut buf, event_id, retry_ms)
+}
+
+priv fn push_sse_header(mut buf: std.bytes.Bytes, ev_name: str, event_id: str, retry_ms: i64) {
+    buf.push_str("event: ")
+    buf.push_str(ev_name)
+    buf.push_byte('\n')
+    push_sse_header_tail(mut buf, event_id, retry_ms)
+}
+
+@inline
+priv fn line_start_lit(mut buf: std.bytes.Bytes, wire: bool, mut first: bool, wire_line: str, data_line: str) {
+    if wire {
+        buf.push_str(wire_line)
+    } else {
+        if !first { buf.push_byte('\n') }
+        buf.push_str(data_line)
+    }
+    first = false
+}
+
+@inline
 priv fn line_start(mut buf: std.bytes.Bytes, wire: bool, mut first: bool, prefix: str) {
     if wire {
         buf.push_str("data: ")
@@ -178,6 +298,7 @@ priv fn line_start(mut buf: std.bytes.Bytes, wire: bool, mut first: bool, prefix
     buf.push_str(prefix)
 }
 
+@inline
 priv fn line_end(mut buf: std.bytes.Bytes, wire: bool) {
     if wire { buf.push_byte('\n') }
 }
@@ -186,33 +307,33 @@ priv fn push_prefixed_lines_into(
     mut buf: std.bytes.Bytes,
     wire: bool,
     mut first: bool,
-    prefix: str,
-    text: str,
+    wire_prefix: str,
+    data_prefix: str,
+    text: [u8],
 ) {
-    let bytes: [u8] = text
-    let n = bytes.len()
-    let hit = std.bytes.find_byte2(bytes, 0u64, n, '\n', '\r')
+    let n = text.len()
+    let hit = find_line_break_fast(text, 0u64, n)
     if hit == n {
-        line_start(mut buf, wire, mut first, prefix)
-        buf.push_str(text)
+        line_start_lit(mut buf, wire, mut first, wire_prefix, data_prefix)
+        buf.push_bytes(text)
         line_end(mut buf, wire)
         return
     }
     let span: u64 = 0
     let i = hit
     while i < n {
-        line_start(mut buf, wire, mut first, prefix)
-        if i > span { buf.push_bytes(bytes[span..i]) }
+        line_start_lit(mut buf, wire, mut first, wire_prefix, data_prefix)
+        if i > span { buf.push_bytes(text[span..i]) }
         line_end(mut buf, wire)
-        if bytes[i] == '\r' && i + 1 < n && bytes[i + 1] == '\n' {
+        if text[i] == '\r' && i + 1 < n && text[i + 1] == '\n' {
             span = i + 2
         } else {
             span = i + 1
         }
-        i = std.bytes.find_byte2(bytes, span, n, '\n', '\r')
+        i = find_line_break_fast(text, span, n)
     }
-    line_start(mut buf, wire, mut first, prefix)
-    if n > span { buf.push_bytes(bytes[span..n]) }
+    line_start_lit(mut buf, wire, mut first, wire_prefix, data_prefix)
+    if n > span { buf.push_bytes(text[span..n]) }
     line_end(mut buf, wire)
 }
 
@@ -259,26 +380,26 @@ priv fn push_patch_elements_meta(
     let mode_s = options.mode.as_str()
     let ns_s = options.ns.as_str()
     if !options.selector.is_empty() {
-        line_start(mut buf, wire, mut first, "selector ")
+        line_start_lit(mut buf, wire, mut first, "data: selector ", "selector ")
         push_one_line(mut buf, options.selector)
         line_end(mut buf, wire)
     }
     if mode_s != "outer" {
-        line_start(mut buf, wire, mut first, "mode ")
+        line_start_lit(mut buf, wire, mut first, "data: mode ", "mode ")
         buf.push_str(mode_s)
         line_end(mut buf, wire)
     }
     if options.use_view_transition {
-        line_start(mut buf, wire, mut first, "useViewTransition true")
+        line_start_lit(mut buf, wire, mut first, "data: useViewTransition true", "useViewTransition true")
         line_end(mut buf, wire)
         if !options.view_transition_selector.is_empty() {
-            line_start(mut buf, wire, mut first, "viewTransitionSelector ")
+            line_start_lit(mut buf, wire, mut first, "data: viewTransitionSelector ", "viewTransitionSelector ")
             push_one_line(mut buf, options.view_transition_selector)
             line_end(mut buf, wire)
         }
     }
     if ns_s != "html" {
-        line_start(mut buf, wire, mut first, "namespace ")
+        line_start_lit(mut buf, wire, mut first, "data: namespace ", "namespace ")
         buf.push_str(ns_s)
         line_end(mut buf, wire)
     }
@@ -287,41 +408,58 @@ priv fn push_patch_elements_meta(
 priv fn push_patch_elements_data(
     mut buf: std.bytes.Bytes,
     wire: bool,
-    elements: str,
+    elements: [u8],
     options: PatchElementsOptions,
 ) {
     let first = true
     push_patch_elements_meta(mut buf, wire, mut first, options)
-    if !elements.is_empty() && !(options.mode is .Remove) {
-        push_prefixed_lines_into(mut buf, wire, mut first, "elements ", elements)
+    if elements.len() > 0u64 && !(options.mode is .Remove) {
+        push_prefixed_lines_into(mut buf, wire, mut first, "data: elements ", "elements ", elements)
     }
 }
 
 priv fn push_remove_elements_data(mut buf: std.bytes.Bytes, wire: bool, selector: str) {
     let first = true
     if !selector.is_empty() {
-        line_start(mut buf, wire, mut first, "selector ")
+        line_start_lit(mut buf, wire, mut first, "data: selector ", "selector ")
         push_one_line(mut buf, selector)
         line_end(mut buf, wire)
     }
-    line_start(mut buf, wire, mut first, "mode remove")
+    line_start_lit(mut buf, wire, mut first, "data: mode remove", "mode remove")
     line_end(mut buf, wire)
 }
 
 priv fn push_patch_signals_data(
     mut buf: std.bytes.Bytes,
     wire: bool,
-    signals_json: str,
+    signals_json: [u8],
     only_if_missing: bool,
 ) {
     let first = true
     if only_if_missing {
-        line_start(mut buf, wire, mut first, "onlyIfMissing true")
+        line_start_lit(mut buf, wire, mut first, "data: onlyIfMissing true", "onlyIfMissing true")
         line_end(mut buf, wire)
     }
-    if !signals_json.is_empty() {
-        push_prefixed_lines_into(mut buf, wire, mut first, "signals ", signals_json)
+    if signals_json.len() > 0u64 {
+        push_prefixed_lines_into(mut buf, wire, mut first, "data: signals ", "signals ", signals_json)
     }
+}
+
+priv fn push_typed_signals_data<T: std.Json>(
+    mut buf: std.bytes.Bytes,
+    wire: bool,
+    value: T,
+    only_if_missing: bool,
+) {
+    let scratch: [u8; 256] = [0u8; 256]
+    let need: u64 = 0u64
+    std.Json.to_json(value, mut scratch, mut need)
+    if need <= 256u64 {
+        push_patch_signals_data(mut buf, wire, scratch[0..need], only_if_missing)
+        return
+    }
+    let encoded = std.json.encode<T>(value)
+    push_patch_signals_data(mut buf, wire, encoded, only_if_missing)
 }
 
 priv fn push_script_open_tag(mut buf: std.bytes.Bytes, options: ExecuteScriptOptions) {
@@ -330,7 +468,7 @@ priv fn push_script_open_tag(mut buf: std.bytes.Bytes, options: ExecuteScriptOpt
         buf.push_byte(' ')
         buf.push_str(attr.0)
         buf.push_str("=\"")
-        push_esc_attr_into(mut buf, attr.1)
+        push_esc_attr_bytes(mut buf, attr.1)
         buf.push_byte('"')
     }
     if options.auto_remove {
@@ -365,7 +503,7 @@ priv fn push_script_body_framed_bytes(
         } else {
             if i > span { buf.push_bytes(bytes[span..i]) }
             line_end(mut buf, wire)
-            line_start(mut buf, wire, mut first, "elements ")
+            line_start_lit(mut buf, wire, mut first, "data: elements ", "elements ")
             span = if b == '\r' && i + 1 < n && bytes[i + 1] == '\n' { i + 2 } else { i + 1 }
         }
         i = std.bytes.find_byte3(bytes, span, n, '<', '\n', '\r')
@@ -376,15 +514,11 @@ priv fn push_script_body_framed_bytes(
 priv fn push_execute_script_data(
     mut buf: std.bytes.Bytes,
     wire: bool,
-    script: str,
+    script: [u8],
     options: ExecuteScriptOptions,
 ) {
     let first = true
-    line_start(mut buf, wire, mut first, "selector body")
-    line_end(mut buf, wire)
-    line_start(mut buf, wire, mut first, "mode append")
-    line_end(mut buf, wire)
-    line_start(mut buf, wire, mut first, "elements ")
+    line_start_lit(mut buf, wire, mut first, "data: selector body\ndata: mode append\ndata: elements ", "selector body\nmode append\nelements ")
     push_script_open_tag(mut buf, options)
     push_script_body_framed_bytes(mut buf, wire, mut first, script)
     buf.push_str("</script>")
@@ -405,23 +539,24 @@ pub fn SseEvent.write(ev: SseEvent, mut buf: std.bytes.Bytes) {
     push_sse_header(mut buf, ev.event, ev.id, ev.retry_ms)
     if !ev.data.is_empty() {
         let first = true
-        push_prefixed_lines_into(mut buf, true, mut first, "", ev.data)
+        push_prefixed_lines_into(mut buf, true, mut first, "data: ", "", ev.data)
     }
     buf.push_byte('\n')
 }
 
 /// Render a structured `SseEvent` back to wire SSE text matching `*_str` byte-for-byte.
 pub fn SseEvent.to_str(ev: SseEvent) -> str {
-    let buf = std.bytes.Bytes.new()
+    let buf = std.bytes.Bytes.with_capacity(ev.data.len() + 64u64)
     ev.write(mut buf)
     buf.into_str_lossy()
 }
 
 // --- Immediate-mode open `ElementsFrame` ---
 
+@inline
 priv fn frame_open_line(mut f: ElementsFrame, mut buf: std.bytes.Bytes) {
     if !f.line_open {
-        line_start(mut buf, f.wire, mut f.first, "elements ")
+        line_start_lit(mut buf, f.wire, mut f.first, "data: elements ", "elements ")
         f.line_open = true
     }
     f.trailing_break = false
@@ -429,7 +564,7 @@ priv fn frame_open_line(mut f: ElementsFrame, mut buf: std.bytes.Bytes) {
 
 priv fn frame_close_line(mut f: ElementsFrame, mut buf: std.bytes.Bytes) {
     if !f.line_open {
-        line_start(mut buf, f.wire, mut f.first, "elements ")
+        line_start_lit(mut buf, f.wire, mut f.first, "data: elements ", "elements ")
     }
     line_end(mut buf, f.wire)
     f.line_open = false
@@ -462,7 +597,7 @@ pub fn begin_patch_elements(
     mut buf: std.bytes.Bytes,
     options: PatchElementsOptions = PatchElementsOptions {},
 ) -> ElementsFrame {
-    push_sse_header(mut buf, "datastar-patch-elements", options.event_id, options.retry_duration_ms)
+    push_sse_header_lit(mut buf, "event: datastar-patch-elements\n", options.event_id, options.retry_duration_ms)
     let first = true
     push_patch_elements_meta(mut buf, true, mut first, options)
     ElementsFrame {
@@ -492,20 +627,18 @@ pub fn begin_patch_elements_data(
     }
 }
 
-/// Write raw HTML bytes or `str` directly into an open frame, splitting `\r\n`, `\n`, and `\r` across chunks.
-pub fn ElementsFrame.push(mut f: ElementsFrame, mut buf: std.bytes.Bytes, chunk: [u8]) {
+@cold
+priv fn frame_push_from(mut f: ElementsFrame, mut buf: std.bytes.Bytes, chunk: [u8], span0: u64, i0: u64) {
     let n = chunk.len()
-    if f.suppress || n == 0 { return }
-    let span = frame_consume_pending_cr(mut f, chunk)
-    if span == n { return }
-    let i = std.bytes.find_byte2(chunk, span, n, '\n', '\r')
+    let span = span0
+    let i = i0
     while i < n {
         if i > span {
             frame_open_line(mut f, mut buf)
             buf.push_bytes(chunk[span..i])
         }
         span = frame_emit_break(mut f, mut buf, chunk, i)
-        i = std.bytes.find_byte2(chunk, span, n, '\n', '\r')
+        i = find_line_break_fast(chunk, span, n)
     }
     if n > span {
         frame_open_line(mut f, mut buf)
@@ -513,13 +646,41 @@ pub fn ElementsFrame.push(mut f: ElementsFrame, mut buf: std.bytes.Bytes, chunk:
     }
 }
 
-/// HTML-escape and SSE-frame `text` bytes or `str` directly into `buf` in a single SIMD pass.
-pub fn ElementsFrame.push_escaped(mut f: ElementsFrame, mut buf: std.bytes.Bytes, text: [u8]) {
-    let n = text.len()
-    if f.suppress || n == 0 { return }
-    let span = frame_consume_pending_cr(mut f, text)
+@cold
+priv fn frame_push_slow(mut f: ElementsFrame, mut buf: std.bytes.Bytes, chunk: [u8]) {
+    let n = chunk.len()
+    let span = frame_consume_pending_cr(mut f, chunk)
     if span == n { return }
-    let i = std.bytes.find_stop_nibble(text, span, n, ESC_LINE_LO, ESC_LINE_HI)
+    let i = find_line_break_fast(chunk, span, n)
+    if i == n {
+        frame_open_line(mut f, mut buf)
+        buf.push_bytes(chunk[span..n])
+        return
+    }
+    frame_push_from(mut f, mut buf, chunk, span, i)
+}
+
+/// Write raw HTML bytes or `str` directly into an open frame, splitting `\r\n`, `\n`, and `\r` across chunks.
+@inline
+pub fn ElementsFrame.push(mut f: ElementsFrame, mut buf: std.bytes.Bytes, chunk: [u8]) {
+    let n = chunk.len()
+    if f.suppress || n == 0u64 { return }
+    if !f.pending_cr && f.line_open {
+        let i = find_line_break_fast(chunk, 0u64, n)
+        if i == n {
+            buf.push_bytes(chunk)
+            return
+        }
+        frame_push_from(mut f, mut buf, chunk, 0u64, i)
+        return
+    }
+    frame_push_slow(mut f, mut buf, chunk)
+}
+
+priv fn frame_push_escaped_multiline(mut f: ElementsFrame, mut buf: std.bytes.Bytes, text: [u8], span0: u64, i0: u64) {
+    let n = text.len()
+    let span = span0
+    let i = i0
     while i < n {
         if i > span {
             frame_open_line(mut f, mut buf)
@@ -537,9 +698,9 @@ pub fn ElementsFrame.push_escaped(mut f: ElementsFrame, mut buf: std.bytes.Bytes
                 '"' => buf.push_str("&quot;")
                 _ => buf.push_str("&#39;")
             }
-            span = i + 1
+            span = i + 1u64
         }
-        i = std.bytes.find_stop_nibble(text, span, n, ESC_LINE_LO, ESC_LINE_HI)
+        i = find_esc_line_fast(text, span, n)
     }
     if n > span {
         frame_open_line(mut f, mut buf)
@@ -547,7 +708,54 @@ pub fn ElementsFrame.push_escaped(mut f: ElementsFrame, mut buf: std.bytes.Bytes
     }
 }
 
+@cold
+priv fn frame_push_escaped_from(mut f: ElementsFrame, mut buf: std.bytes.Bytes, text: [u8], span0: u64, first_hit: u64) {
+    let n = text.len()
+    if n - span0 <= 1024u64 && find_line_break_fast(text, first_hit, n) == n {
+        frame_open_line(mut f, mut buf)
+        let max_add = (first_hit - span0) + (n - first_hit) * 6u64
+        let _ = buf.write_spare(max_add, { mut w =>
+            push_esc_html_spare(mut w, text, span0, first_hit, n)
+        })
+        return
+    }
+    frame_push_escaped_multiline(mut f, mut buf, text, span0, first_hit)
+}
+
+@cold
+priv fn frame_push_escaped_slow(mut f: ElementsFrame, mut buf: std.bytes.Bytes, text: [u8]) {
+    let n = text.len()
+    let span = frame_consume_pending_cr(mut f, text)
+    if span == n { return }
+    let i = find_esc_line_fast(text, span, n)
+    if i == n {
+        frame_open_line(mut f, mut buf)
+        buf.push_bytes(text[span..n])
+        return
+    }
+    frame_push_escaped_from(mut f, mut buf, text, span, i)
+}
+
+/// HTML-escape and SSE-frame `text` bytes or `str` directly into `buf` in a single pass.
+@inline
+pub fn ElementsFrame.push_escaped(mut f: ElementsFrame, mut buf: std.bytes.Bytes, text: [u8]) {
+    let n = text.len()
+    if f.suppress || n == 0u64 { return }
+    if !f.pending_cr {
+        let i = find_esc_line_fast(text, 0u64, n)
+        if i == n {
+            frame_open_line(mut f, mut buf)
+            buf.push_bytes(text)
+            return
+        }
+        frame_push_escaped_from(mut f, mut buf, text, 0u64, i)
+        return
+    }
+    frame_push_escaped_slow(mut f, mut buf, text)
+}
+
 /// Write a decimal `u64` directly into an open frame without allocating a string.
+@inline
 pub fn ElementsFrame.push_u64(mut f: ElementsFrame, mut buf: std.bytes.Bytes, value: u64) {
     if f.suppress { return }
     f.pending_cr = false
@@ -556,6 +764,7 @@ pub fn ElementsFrame.push_u64(mut f: ElementsFrame, mut buf: std.bytes.Bytes, va
 }
 
 /// Write a decimal `i64` directly into an open frame without allocating a string.
+@inline
 pub fn ElementsFrame.push_i64(mut f: ElementsFrame, mut buf: std.bytes.Bytes, value: i64) {
     if f.suppress { return }
     f.pending_cr = false
@@ -564,18 +773,20 @@ pub fn ElementsFrame.push_i64(mut f: ElementsFrame, mut buf: std.bytes.Bytes, va
 }
 
 /// Close an open frame and emit the trailing SSE boundary newline when in wire mode.
+@inline
 pub fn ElementsFrame.finish(move f: ElementsFrame, mut buf: std.bytes.Bytes) {
     let ElementsFrame { wire, first, line_open, trailing_break, .. } = f
     if line_open {
         line_end(mut buf, wire)
     } else if trailing_break {
-        line_start(mut buf, wire, mut first, "elements ")
+        line_start_lit(mut buf, wire, mut first, "data: elements ", "elements ")
         line_end(mut buf, wire)
     }
     if wire { buf.push_byte('\n') }
 }
 
 /// Discard an open frame on an error exit path (use with `errdefer f.abort()`).
+@inline
 pub fn ElementsFrame.abort(move f: ElementsFrame) {
     let ElementsFrame { .. } = f
 }
@@ -613,64 +824,64 @@ priv fn read_attr_val(bytes: [u8], mut i: u64) -> str {
         i += 1
         let vs = i
         while i < n && bytes[i] != q { i += 1 }
-        let val = if i > vs { std.text.from_utf8_lossy(bytes[vs..i]) } else { "" }
+        let trimmed = if i > vs { std.bytes.trim_ascii(bytes[vs..i]) } else { b"" }
         if i < n { i += 1 }
-        return val.trim().clone()
+        return if trimmed.len() > 0u64 { std.text.from_utf8_lossy(trimmed) } else { "" }
     }
     let vs = i
     while i < n && bytes[i] != ' ' && bytes[i] != '\t' && bytes[i] != '\n' && bytes[i] != '\r' && bytes[i] != '>' {
         i += 1
     }
-    if i > vs { std.text.from_utf8_lossy(bytes[vs..i]).trim().clone() } else { "" }
+    let trimmed = if i > vs { std.bytes.trim_ascii(bytes[vs..i]) } else { b"" }
+    if trimmed.len() > 0u64 { std.text.from_utf8_lossy(trimmed) } else { "" }
 }
 
 /// Extract the non-empty `id="..."` attribute value from the first opening tag of `html`.
 /// Stops at that tag's closing `>` so child IDs or body text cannot false-positive.
 // bandage-ignore-next-line high-complexity -- single-pass root-tag attribute check
-pub fn root_tag_id(html: str) -> Option<str> {
-    let bytes: [u8] = html
-    let n = bytes.len()
+pub fn root_tag_id(html: [u8]) -> Option<str> {
+    let n = html.len()
     let i: u64 = 0
-    skip_ws_and_comments(bytes, mut i)
-    if i + 1 >= n || bytes[i] != '<' || bytes[i + 1] == '/' { return .None }
+    skip_ws_and_comments(html, mut i)
+    if i + 1 >= n || html[i] != '<' || html[i + 1] == '/' { return .None }
     i += 1
-    while i < n && bytes[i] != ' ' && bytes[i] != '\t' && bytes[i] != '\n' && bytes[i] != '\r' && bytes[i] != '>' && bytes[i] != '/' {
+    while i < n && html[i] != ' ' && html[i] != '\t' && html[i] != '\n' && html[i] != '\r' && html[i] != '>' && html[i] != '/' {
         i += 1
     }
-    while i < n && bytes[i] != '>' {
-        while i < n && (bytes[i] == ' ' || bytes[i] == '\t' || bytes[i] == '\n' || bytes[i] == '\r' || bytes[i] == '/') {
+    while i < n && html[i] != '>' {
+        while i < n && (html[i] == ' ' || html[i] == '\t' || html[i] == '\n' || html[i] == '\r' || html[i] == '/') {
             i += 1
         }
-        if i >= n || bytes[i] == '>' { break }
+        if i >= n || html[i] == '>' { break }
         let ns = i
-        while i < n && bytes[i] != '=' && bytes[i] != ' ' && bytes[i] != '\t' && bytes[i] != '\n' && bytes[i] != '\r' && bytes[i] != '>' {
+        while i < n && html[i] != '=' && html[i] != ' ' && html[i] != '\t' && html[i] != '\n' && html[i] != '\r' && html[i] != '>' {
             i += 1
         }
-        let is_id = (i - ns) == 2 && ascii_lc(bytes[ns]) == 'i' && ascii_lc(bytes[ns + 1]) == 'd'
-        while i < n && (bytes[i] == ' ' || bytes[i] == '\t' || bytes[i] == '\n' || bytes[i] == '\r') { i += 1 }
-        if i < n && bytes[i] == '=' {
+        let is_id = (i - ns) == 2 && ascii_lc(html[ns]) == 'i' && ascii_lc(html[ns + 1]) == 'd'
+        while i < n && (html[i] == ' ' || html[i] == '\t' || html[i] == '\n' || html[i] == '\r') { i += 1 }
+        if i < n && html[i] == '=' {
             i += 1
-            while i < n && (bytes[i] == ' ' || bytes[i] == '\t' || bytes[i] == '\n' || bytes[i] == '\r') { i += 1 }
-            let val = read_attr_val(bytes, mut i)
+            while i < n && (html[i] == ' ' || html[i] == '\t' || html[i] == '\n' || html[i] == '\r') { i += 1 }
+            let val = read_attr_val(html, mut i)
             if is_id && !val.is_empty() { return .Some(val) }
         }
     }
     .None
 }
 
-priv fn has_html_id_attr(html: str) -> bool {
+priv fn has_html_id_attr(html: [u8]) -> bool {
     root_tag_id(html) is .Some(_)
 }
 
 /// Validate a `datastar-patch-elements` payload before emitting any bytes.
 pub fn validate_patch_elements(
-    elements: str,
+    elements: [u8],
     options: PatchElementsOptions = PatchElementsOptions {},
 ) fails { DatastarError } {
-    if !options.use_view_transition && !options.view_transition_selector.trim().is_empty() {
+    if !options.use_view_transition && !is_ascii_ws_only(options.view_transition_selector) {
         fail DatastarError.ignored_view_transition_selector("view_transition_selector is ignored when use_view_transition is false")
     }
-    let has_sel = !options.selector.trim().is_empty()
+    let has_sel = !is_ascii_ws_only(options.selector)
     let needs_sel = match options.mode {
         .Outer | .Replace => false
         _ => true
@@ -685,47 +896,50 @@ pub fn validate_patch_elements(
         fail DatastarError.missing_element_id("mode '${options.mode.as_str()}' without selector requires an id=\"...\" attribute on the element")
     }
     if options.mode is .Remove {
-        if !elements.is_empty() {
+        if elements.len() > 0u64 {
             fail DatastarError.ignored_remove_elements("mode 'remove' ignores the elements payload, got ${elements.len()} bytes")
         }
         if options.use_view_transition {
             fail DatastarError.ignored_remove_elements("use_view_transition is ignored when mode is 'remove'")
         }
-    } else if elements.trim().is_empty() {
+    } else if is_ascii_ws_only(elements) {
         fail DatastarError.empty_elements("mode '${options.mode.as_str()}' requires non-empty elements HTML")
     }
 }
 
 /// Validate that `signals_json` is a well-formed JSON object (RFC 7386 merge patch).
-pub fn validate_patch_signals(signals_json: str) fails { DatastarError } {
-    let t = signals_json.trim()
-    if t.is_empty() {
+pub fn validate_patch_signals(signals_json: [u8]) fails { DatastarError } {
+    let t = std.bytes.trim_ascii(signals_json)
+    if t.len() == 0u64 {
         fail DatastarError.non_object_signals("signals payload is empty")
     }
-    if t == "null" || t.starts_with("[") {
-        fail DatastarError.non_object_signals("signals payload must be a JSON object, got '$t'")
+    if t[0] == '[' || (t.len() == 4u64 && std.bytes.eq(t, b"null")) {
+        let ts = std.text.from_utf8_lossy(t)
+        fail DatastarError.non_object_signals("signals payload must be a JSON object, got '$ts'")
     }
     if !is_valid_json(t) {
         fail DatastarError.invalid_json("signals payload is not valid JSON")
     }
-    if !t.starts_with("{") {
-        fail DatastarError.non_object_signals("signals payload must be a JSON object, got '$t'")
+    if t[0] != '{' {
+        let ts = std.text.from_utf8_lossy(t)
+        fail DatastarError.non_object_signals("signals payload must be a JSON object, got '$ts'")
     }
 }
 
 /// Validate an `execute_script` call before emitting any bytes.
 pub fn validate_execute_script(
-    script: str,
+    script: [u8],
     options: ExecuteScriptOptions = ExecuteScriptOptions {},
 ) fails { DatastarError } {
-    if script.trim().is_empty() {
+    if is_ascii_ws_only(script) {
         fail DatastarError.empty_script("script body must not be empty")
     }
     for attr in options.attributes {
         if !is_html_attr_name(attr.0) {
             fail DatastarError.invalid_attribute("script attribute name '${attr.0}' is not a valid HTML attribute name")
         }
-        if options.auto_remove && ascii_lower(attr.0.trim()) == "data-effect" {
+        let an = std.bytes.trim_ascii(attr.0)
+        if options.auto_remove && an.len() == 11u64 && std.bytes.eq_ignore_ascii_case(an, 0u64, 11u64, "data-effect") {
             fail DatastarError.duplicate_script_attr("auto_remove already emits data-effect=\"el.remove()\"")
         }
     }
@@ -752,10 +966,10 @@ pub fn send(
 /// Write a `datastar-patch-elements` SSE block directly into `buf` with only non-default options.
 pub fn patch_elements(
     mut buf: std.bytes.Bytes,
-    elements: str,
+    elements: [u8],
     options: PatchElementsOptions = PatchElementsOptions {},
 ) {
-    push_sse_header(mut buf, "datastar-patch-elements", options.event_id, options.retry_duration_ms)
+    push_sse_header_lit(mut buf, "event: datastar-patch-elements\n", options.event_id, options.retry_duration_ms)
     push_patch_elements_data(mut buf, true, elements, options)
     buf.push_byte('\n')
 }
@@ -766,7 +980,7 @@ pub fn remove_elements(
     selector: str,
     options: SseEventOptions = SseEventOptions {},
 ) {
-    push_sse_header(mut buf, "datastar-patch-elements", options.event_id, options.retry_duration_ms)
+    push_sse_header_lit(mut buf, "event: datastar-patch-elements\n", options.event_id, options.retry_duration_ms)
     push_remove_elements_data(mut buf, true, selector)
     buf.push_byte('\n')
 }
@@ -787,22 +1001,24 @@ pub fn remove_element_by_id(
 /// Write a `datastar-patch-signals` SSE block directly into `buf` (RFC 7386 JSON Merge Patch).
 pub fn patch_signals(
     mut buf: std.bytes.Bytes,
-    signals_json: str,
+    signals_json: [u8],
     options: PatchSignalsOptions = PatchSignalsOptions {},
 ) {
-    push_sse_header(mut buf, "datastar-patch-signals", options.event_id, options.retry_duration_ms)
+    push_sse_header_lit(mut buf, "event: datastar-patch-signals\n", options.event_id, options.retry_duration_ms)
     push_patch_signals_data(mut buf, true, signals_json, options.only_if_missing)
     buf.push_byte('\n')
 }
 
 /// Encode `value` via `std.Json` and write a `datastar-patch-signals` SSE block into `buf`.
+/// Uses a 256-byte stack buffer on small payloads to avoid heap allocation.
 pub fn patch_signals_typed<T: std.Json>(
     mut buf: std.bytes.Bytes,
     value: T,
     options: PatchSignalsOptions = PatchSignalsOptions {},
 ) {
-    let encoded = std.json.encode<T>(value)
-    patch_signals(mut buf, encoded, options)
+    push_sse_header_lit(mut buf, "event: datastar-patch-signals\n", options.event_id, options.retry_duration_ms)
+    push_typed_signals_data<T>(mut buf, true, value, options.only_if_missing)
+    buf.push_byte('\n')
 }
 
 /// Write an RFC 7386 `null` merge patch directly into `buf` without intermediate builders.
@@ -811,7 +1027,7 @@ pub fn remove_signals(
     keys: [str],
     options: SseEventOptions = SseEventOptions {},
 ) {
-    push_sse_header(mut buf, "datastar-patch-signals", options.event_id, options.retry_duration_ms)
+    push_sse_header_lit(mut buf, "event: datastar-patch-signals\n", options.event_id, options.retry_duration_ms)
     buf.push_str("data: signals ")
     push_remove_signals_json(mut buf, keys)
     buf.push_str("\n\n")
@@ -820,10 +1036,10 @@ pub fn remove_signals(
 /// Write a `<script>` append event directly into `buf` in a single pass.
 pub fn execute_script(
     mut buf: std.bytes.Bytes,
-    script: str,
+    script: [u8],
     options: ExecuteScriptOptions = ExecuteScriptOptions {},
 ) {
-    push_sse_header(mut buf, "datastar-patch-elements", options.event_id, options.retry_duration_ms)
+    push_sse_header_lit(mut buf, "event: datastar-patch-elements\n", options.event_id, options.retry_duration_ms)
     push_execute_script_data(mut buf, true, script, options)
     buf.push_byte('\n')
 }
@@ -838,7 +1054,7 @@ pub fn retry_ms(mut buf: std.bytes.Bytes, ms: i64) {
 /// Validate and write a `datastar-patch-elements` SSE block directly into `buf`.
 pub fn try_patch_elements(
     mut buf: std.bytes.Bytes,
-    elements: str,
+    elements: [u8],
     options: PatchElementsOptions = PatchElementsOptions {},
 ) fails { DatastarError } {
     validate_patch_elements(elements, options)?
@@ -857,7 +1073,7 @@ pub fn try_remove_elements(
 /// Validate and write a `datastar-patch-signals` SSE block directly into `buf`.
 pub fn try_patch_signals(
     mut buf: std.bytes.Bytes,
-    signals_json: str,
+    signals_json: [u8],
     options: PatchSignalsOptions = PatchSignalsOptions {},
 ) fails { DatastarError } {
     validate_patch_signals(signals_json)?
@@ -867,7 +1083,7 @@ pub fn try_patch_signals(
 /// Validate and write an `execute_script` SSE block directly into `buf`.
 pub fn try_execute_script(
     mut buf: std.bytes.Bytes,
-    script: str,
+    script: [u8],
     options: ExecuteScriptOptions = ExecuteScriptOptions {},
 ) fails { DatastarError } {
     validate_execute_script(script, options)?
@@ -877,19 +1093,19 @@ pub fn try_execute_script(
 // --- Layer 2: Stateless wire-string (`*_str`) and `SseEvent` (`*_event`) builders ---
 
 pub fn patch_elements_str(
-    elements: str,
+    elements: [u8],
     options: PatchElementsOptions = PatchElementsOptions {},
 ) -> str {
-    let b = std.bytes.Bytes.new()
+    let b = std.bytes.Bytes.with_capacity(elements.len() + 64u64)
     patch_elements(mut b, elements, options)
     b.into_str_lossy()
 }
 
 pub fn try_patch_elements_str(
-    elements: str,
+    elements: [u8],
     options: PatchElementsOptions = PatchElementsOptions {},
 ) -> str fails { DatastarError } {
-    let b = std.bytes.Bytes.new()
+    let b = std.bytes.Bytes.with_capacity(elements.len() + 64u64)
     try_patch_elements(mut b, elements, options)?
     b.into_str_lossy()
 }
@@ -898,7 +1114,7 @@ pub fn remove_elements_str(
     selector: str,
     options: SseEventOptions = SseEventOptions {},
 ) -> str {
-    let b = std.bytes.Bytes.new()
+    let b = std.bytes.Bytes.with_capacity(selector.len() + 64u64)
     remove_elements(mut b, selector, options)
     b.into_str_lossy()
 }
@@ -907,25 +1123,26 @@ pub fn try_remove_elements_str(
     sel: Selector,
     options: SseEventOptions = SseEventOptions {},
 ) -> str {
-    let b = std.bytes.Bytes.new()
-    try_remove_elements(mut b, sel, options)
+    let raw = sel.as_str()
+    let b = std.bytes.Bytes.with_capacity(raw.len() + 64u64)
+    remove_elements(mut b, raw, options)
     b.into_str_lossy()
 }
 
 pub fn patch_signals_str(
-    signals_json: str,
+    signals_json: [u8],
     options: PatchSignalsOptions = PatchSignalsOptions {},
 ) -> str {
-    let b = std.bytes.Bytes.new()
+    let b = std.bytes.Bytes.with_capacity(signals_json.len() + 64u64)
     patch_signals(mut b, signals_json, options)
     b.into_str_lossy()
 }
 
 pub fn try_patch_signals_str(
-    signals_json: str,
+    signals_json: [u8],
     options: PatchSignalsOptions = PatchSignalsOptions {},
 ) -> str fails { DatastarError } {
-    let b = std.bytes.Bytes.new()
+    let b = std.bytes.Bytes.with_capacity(signals_json.len() + 64u64)
     try_patch_signals(mut b, signals_json, options)?
     b.into_str_lossy()
 }
@@ -934,7 +1151,7 @@ pub fn patch_signals_typed_str<T: std.Json>(
     value: T,
     options: PatchSignalsOptions = PatchSignalsOptions {},
 ) -> str {
-    let b = std.bytes.Bytes.new()
+    let b = std.bytes.Bytes.with_capacity(128u64)
     patch_signals_typed<T>(mut b, value, options)
     b.into_str_lossy()
 }
@@ -943,40 +1160,40 @@ pub fn remove_signals_str(
     keys: [str],
     options: SseEventOptions = SseEventOptions {},
 ) -> str {
-    let b = std.bytes.Bytes.new()
+    let b = std.bytes.Bytes.with_capacity(keys.len() * 16u64 + 64u64)
     remove_signals(mut b, keys, options)
     b.into_str_lossy()
 }
 
 pub fn execute_script_str(
-    script: str,
+    script: [u8],
     options: ExecuteScriptOptions = ExecuteScriptOptions {},
 ) -> str {
-    let b = std.bytes.Bytes.new()
+    let b = std.bytes.Bytes.with_capacity(script.len() + 128u64)
     execute_script(mut b, script, options)
     b.into_str_lossy()
 }
 
 pub fn try_execute_script_str(
-    script: str,
+    script: [u8],
     options: ExecuteScriptOptions = ExecuteScriptOptions {},
 ) -> str fails { DatastarError } {
-    let b = std.bytes.Bytes.new()
+    let b = std.bytes.Bytes.with_capacity(script.len() + 128u64)
     try_execute_script(mut b, script, options)?
     b.into_str_lossy()
 }
 
 pub fn patch_elements_event(
-    elements: str,
+    elements: [u8],
     options: PatchElementsOptions = PatchElementsOptions {},
 ) -> SseEvent {
-    let b = std.bytes.Bytes.new()
+    let b = std.bytes.Bytes.with_capacity(elements.len() + 32u64)
     push_patch_elements_data(mut b, false, elements, options)
     make_sse_event("datastar-patch-elements", options.event_id, options.retry_duration_ms, b.into_str_lossy())
 }
 
 pub fn try_patch_elements_event(
-    elements: str,
+    elements: [u8],
     options: PatchElementsOptions = PatchElementsOptions {},
 ) -> SseEvent fails { DatastarError } {
     validate_patch_elements(elements, options)?
@@ -987,7 +1204,7 @@ pub fn remove_elements_event(
     selector: str,
     options: SseEventOptions = SseEventOptions {},
 ) -> SseEvent {
-    let b = std.bytes.Bytes.new()
+    let b = std.bytes.Bytes.with_capacity(selector.len() + 32u64)
     push_remove_elements_data(mut b, false, selector)
     make_sse_event("datastar-patch-elements", options.event_id, options.retry_duration_ms, b.into_str_lossy())
 }
@@ -1000,16 +1217,16 @@ pub fn try_remove_elements_event(
 }
 
 pub fn patch_signals_event(
-    signals_json: str,
+    signals_json: [u8],
     options: PatchSignalsOptions = PatchSignalsOptions {},
 ) -> SseEvent {
-    let b = std.bytes.Bytes.new()
+    let b = std.bytes.Bytes.with_capacity(signals_json.len() + 32u64)
     push_patch_signals_data(mut b, false, signals_json, options.only_if_missing)
     make_sse_event("datastar-patch-signals", options.event_id, options.retry_duration_ms, b.into_str_lossy())
 }
 
 pub fn try_patch_signals_event(
-    signals_json: str,
+    signals_json: [u8],
     options: PatchSignalsOptions = PatchSignalsOptions {},
 ) -> SseEvent fails { DatastarError } {
     validate_patch_signals(signals_json)?
@@ -1020,30 +1237,32 @@ pub fn patch_signals_typed_event<T: std.Json>(
     value: T,
     options: PatchSignalsOptions = PatchSignalsOptions {},
 ) -> SseEvent {
-    patch_signals_event(std.json.encode<T>(value), options)
+    let b = std.bytes.Bytes.with_capacity(128u64)
+    push_typed_signals_data<T>(mut b, false, value, options.only_if_missing)
+    make_sse_event("datastar-patch-signals", options.event_id, options.retry_duration_ms, b.into_str_lossy())
 }
 
 pub fn remove_signals_event(
     keys: [str],
     options: SseEventOptions = SseEventOptions {},
 ) -> SseEvent {
-    let b = std.bytes.Bytes.new()
+    let b = std.bytes.Bytes.with_capacity(keys.len() * 16u64 + 32u64)
     b.push_str("signals ")
     push_remove_signals_json(mut b, keys)
     make_sse_event("datastar-patch-signals", options.event_id, options.retry_duration_ms, b.into_str_lossy())
 }
 
 pub fn execute_script_event(
-    script: str,
+    script: [u8],
     options: ExecuteScriptOptions = ExecuteScriptOptions {},
 ) -> SseEvent {
-    let b = std.bytes.Bytes.new()
+    let b = std.bytes.Bytes.with_capacity(script.len() + 96u64)
     push_execute_script_data(mut b, false, script, options)
     make_sse_event("datastar-patch-elements", options.event_id, options.retry_duration_ms, b.into_str_lossy())
 }
 
 pub fn try_execute_script_event(
-    script: str,
+    script: [u8],
     options: ExecuteScriptOptions = ExecuteScriptOptions {},
 ) -> SseEvent fails { DatastarError } {
     validate_execute_script(script, options)?

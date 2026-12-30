@@ -59,52 +59,40 @@ pub fn ElementPatchMode.as_str(m: ElementPatchMode) -> str {
     }
 }
 
-/// ASCII lowercase conversion (zero dependencies).
+/// ASCII lowercase conversion using Blood's stdlib SSO fast path.
 pub fn ascii_lower(s: str) -> str {
-    let probe: [u8] = s
-    let has_upper = false
-    let i: u64 = 0
-    while i < probe.len() {
-        let b = probe[i]
-        if b >= 'A' && b <= 'Z' { has_upper = true; break }
-        i += 1
-    }
-    if !has_upper { return s.clone() }
-    let out = std.bytes.Bytes.new()
-    for b in probe {
-        if b >= 'A' && b <= 'Z' { out.push_byte(b + 32u8) } else { out.push_byte(b) }
-    }
-    out.into_str_lossy()
+    std.text.ascii_lower_str(s)
 }
 
-/// ASCII uppercase conversion (zero dependencies).
+/// ASCII uppercase conversion using Blood's stdlib SSO fast path.
 pub fn ascii_upper(s: str) -> str {
-    let probe: [u8] = s
-    let has_lower = false
-    let i: u64 = 0
-    while i < probe.len() {
-        let b = probe[i]
-        if b >= 'a' && b <= 'z' { has_lower = true; break }
-        i += 1
-    }
-    if !has_lower { return s.clone() }
-    let out = std.bytes.Bytes.new()
-    for b in probe {
-        if b >= 'a' && b <= 'z' { out.push_byte(b - 32u8) } else { out.push_byte(b) }
-    }
-    out.into_str_lossy()
+    std.text.ascii_upper_str(s)
+}
+
+priv fn eq_icase(bytes: [u8], lit: str) -> bool {
+    std.bytes.eq_ignore_ascii_case(bytes, 0u64, bytes.len(), lit)
 }
 
 pub fn ElementPatchMode.from_str(s: str) -> Option<ElementPatchMode> {
-    match ascii_lower(s.trim()) {
-        "outer" => .Some(.Outer)
-        "inner" => .Some(.Inner)
-        "replace" => .Some(.Replace)
-        "prepend" => .Some(.Prepend)
-        "append" => .Some(.Append)
-        "before" => .Some(.Before)
-        "after" => .Some(.After)
-        "remove" => .Some(.Remove)
+    let t = std.bytes.trim_ascii(s)
+    match t.len() {
+        5u64 => {
+            if eq_icase(t, "outer") { .Some(.Outer) }
+            else if eq_icase(t, "inner") { .Some(.Inner) }
+            else if eq_icase(t, "after") { .Some(.After) }
+            else { .None }
+        }
+        6u64 => {
+            if eq_icase(t, "append") { .Some(.Append) }
+            else if eq_icase(t, "before") { .Some(.Before) }
+            else if eq_icase(t, "remove") { .Some(.Remove) }
+            else { .None }
+        }
+        7u64 => {
+            if eq_icase(t, "replace") { .Some(.Replace) }
+            else if eq_icase(t, "prepend") { .Some(.Prepend) }
+            else { .None }
+        }
         _ => .None
     }
 }
@@ -126,10 +114,11 @@ pub fn Namespace.as_str(ns: Namespace) -> str {
 }
 
 pub fn Namespace.from_str(s: str) -> Option<Namespace> {
-    match ascii_lower(s.trim()) {
-        "html" => .Some(.Html)
-        "svg" => .Some(.Svg)
-        "mathml" => .Some(.MathMl)
+    let t = std.bytes.trim_ascii(s)
+    match t.len() {
+        3u64 => if eq_icase(t, "svg") { .Some(.Svg) } else { .None }
+        4u64 => if eq_icase(t, "html") { .Some(.Html) } else { .None }
+        6u64 => if eq_icase(t, "mathml") { .Some(.MathMl) } else { .None }
         _ => .None
     }
 }

@@ -212,3 +212,23 @@ test "ORPHAN_HTML_TARGET fires on full documents and skips partial fragments" {
     let good_doc = "<!doctype html><html><body><button type=\"button\" commandfor=\"dlg1\" command=\"show-modal\">Open</button><dialog id=\"dlg1\"></dialog><button type=\"button\" popovertarget=\"pop1\">Menu</button><div id=\"pop1\" popover=\"auto\"></div></body></html>"
     datastar.lint.assert_clean(datastar.lint.lint_html(good_doc, cfg))?
 }
+
+test "findings_to_json handles non-ASCII UTF-8 and control characters without trapping" {
+    let fs: Vec<datastar.lint.Finding> = [
+        datastar.lint.Finding.new(
+            "TEST_UTF8",
+            .Error,
+            3,
+            7,
+            "ação café — não existe \"campo\"\t\n\x01",
+            "corrija o valor com ç e á",
+        ),
+    ]
+    let json = datastar.lint.findings_to_json(fs)
+    assert datastar.is_valid_json(json)
+    assert json.contains("ação café — não existe")
+    assert json.contains("\\u0001")
+    assert json.contains("\\\"campo\\\"")
+    let text = datastar.lint.format_findings(fs)
+    assert text.contains("ação café — não existe")
+}

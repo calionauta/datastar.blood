@@ -76,31 +76,41 @@ pub fn signal_const(name: str) -> SignalName {
 }
 
 pub fn SignalName.parse(name: str) -> SignalName fails { DatastarError } {
-    let t = name.trim()
-    if t.is_empty() {
+    let bytes = std.bytes.trim_ascii(name)
+    let n = bytes.len()
+    if n == 0u64 {
         fail DatastarError.invalid_signal_name("signal name must not be empty")
     }
-    if t.starts_with(".") || t.ends_with(".") {
+    if bytes[0] == '.' || bytes[n - 1u64] == '.' {
+        let t = std.text.from_utf8_lossy(bytes)
         fail DatastarError.invalid_signal_name("signal name '$t' cannot start or end with '.'")
     }
-    let parts = t.split(".")
-    for part in parts {
-        if part.is_empty() {
-            fail DatastarError.invalid_signal_name("signal name '$t' contains an empty path segment")
-        }
-        let pv: [u8] = part
-        if !is_sig_start(pv[0]) {
-            fail DatastarError.invalid_signal_name("signal segment '$part' in '$t' must start with [A-Za-z_$$]")
-        }
-        let i: u64 = 1
-        while i < pv.len() {
-            if !is_sig_cont(pv[i]) {
-                fail DatastarError.invalid_signal_name("signal segment '$part' in '$t' contains invalid character")
+    let seg_start: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n {
+        let b = bytes[i]
+        if b == '.' {
+            if i == seg_start {
+                let t = std.text.from_utf8_lossy(bytes)
+                fail DatastarError.invalid_signal_name("signal name '$t' contains an empty path segment")
             }
-            i += 1
+            seg_start = i + 1u64
+        } else if i == seg_start {
+            if !is_sig_start(b) {
+                let t = std.text.from_utf8_lossy(bytes)
+                let seg_end = std.bytes.find_byte(bytes, seg_start, n, '.')
+                let part = std.text.from_utf8_lossy(bytes[seg_start..seg_end])
+                fail DatastarError.invalid_signal_name("signal segment '$part' in '$t' must start with [A-Za-z_$$]")
+            }
+        } else if !is_sig_cont(b) {
+            let t = std.text.from_utf8_lossy(bytes)
+            let seg_end = std.bytes.find_byte(bytes, seg_start, n, '.')
+            let part = std.text.from_utf8_lossy(bytes[seg_start..seg_end])
+            fail DatastarError.invalid_signal_name("signal segment '$part' in '$t' contains invalid character")
         }
+        i += 1u64
     }
-    SignalName { raw: t.clone() }
+    SignalName { raw: std.text.from_utf8_lossy(bytes) }
 }
 
 pub fn SignalName.as_str(s: SignalName) -> str {
@@ -112,16 +122,31 @@ pub fn SignalName.ref_expr(s: SignalName) -> str {
     "$$${s.raw}"
 }
 
+@cold
+priv fn esc_attr_val_from(bytes: [u8], hit: u64) -> str {
+    let n = bytes.len()
+    if n <= 1024u64 {
+        let b = std.bytes.Bytes.new()
+        let max_add = hit + (n - hit) * 6u64
+        let _ = b.write_spare(max_add, { mut w =>
+            push_esc_attr_spare(mut w, bytes, 0u64, hit, n)
+        })
+        return b.into_str_lossy()
+    }
+    let b = std.bytes.Bytes.with_capacity(n + 32u64)
+    push_esc_attr_from(mut b, bytes, hit)
+    b.into_str_lossy()
+}
+
 /// Escape `&`, `"`, `<`, `>` for a double-quoted HTML attribute value.
 /// Returns the input untouched when it needs no escaping (the common case).
+@inline
 pub fn esc_attr_val(s: str) -> str {
     let bytes: [u8] = s
     let n = bytes.len()
-    let hit = std.bytes.find_stop_nibble(bytes, 0u64, n, ATTR_ESC_LO, ATTR_ESC_HI)
+    let hit = find_attr_esc_fast(bytes, 0u64, n)
     if hit == n { return s.clone() }
-    let b = std.bytes.Bytes.new()
-    push_esc_attr_from(mut b, bytes, hit)
-    b.into_str_lossy()
+    esc_attr_val_from(bytes, hit)
 }
 
 /// True when `name` is a safe HTML attribute name (`data-on:click`, `aria-label`, `@x`).

@@ -255,7 +255,7 @@ test "adr golden: readSignals and query_param edge cases" {
     assert !datastar.is_datastar_request_header(.None)
 }
 
-test "layer 1 direct Builder writers, sugar escaping, and 100-item plain HTML loop" {
+test "layer 1 direct Bytes writers, sugar escaping, and 100-item plain HTML loop" {
     let buf = std.bytes.Bytes.new()
     let rows = std.bytes.Bytes.new()
     rows.push_str("<ul id=\"items\">")
@@ -682,4 +682,95 @@ test "v0.12 zero-copy [u8] inbound/outbound, SseEvent.write, and std.json.push_s
     assert rem_ctrl == "event: datastar-patch-signals\ndata: signals {\"a\\nb\":{\"c\\td\\\"e\\\\f\":null}}\n\n"
     let key_vec: Vec<str> = ["one", "two.alpha"]
     assert datastar.remove_signals_str(key_vec) == "event: datastar-patch-signals\ndata: signals {\"one\":null,\"two\":{\"alpha\":null}}\n\n"
+}
+
+@derive(std.Json)
+struct BigSignals {
+    pad_a: str,
+    pad_b: str,
+    pad_c: str,
+    count: i64,
+}
+
+test "v0.12.1 unified [u8] writers/validators, Signals.new(), stack+heap typed signals, and SpareWriter edge cases" {
+    // 1. Unified [u8] inputs across patch_elements*, patch_signals*, execute_script*, validate_*, root_tag_id, dispatch_custom_event
+    let b = std.bytes.Bytes.new()
+    datastar.try_patch_elements(mut b, b"<div id=\"u8\">ok</div>")?
+    datastar.try_patch_signals(mut b, b"{\"n\":1}")?
+    datastar.try_execute_script(mut b, b"console.log('hi')")?
+    datastar.dispatch_custom_event(mut b, "note", b"{\"ok\":true}")
+    let wire = b.into_str_lossy()
+    assert wire.contains("data: elements <div id=\"u8\">ok</div>")
+    assert wire.contains("data: signals {\"n\":1}")
+    assert wire.contains("console.log('hi')")
+    assert wire.contains("detail:{\"ok\":true}")
+    assert datastar.root_tag_id(b"  <!-- c --><div id='  root-id  '><span>x</span></div>") is .Some("root-id")
+
+    // 2. Signals.new() 0-arg constructor matches Signals.of(probe)
+    let probe = SignalProbe { count: 7, label: "x" }
+    let r_new = SignalProbe.Signals.new()
+    let r_of = SignalProbe.Signals.of(probe)
+    assert r_new.count.as_str() == r_of.count.as_str()
+    assert r_new.label.ref_expr() == r_of.label.ref_expr()
+
+    // 3. patch_signals_typed & signals_from cover both <=256 stack path and >256 heap fallback
+    let small_buf = std.bytes.Bytes.new()
+    datastar.patch_signals_typed<SignalProbe>(mut small_buf, probe)
+    let small_wire = small_buf.into_str_lossy()
+    assert small_wire == "event: datastar-patch-signals\ndata: signals {\"count\":7,\"label\":\"x\"}\n\n"
+
+    let long_chunk = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let big = BigSignals { pad_a: long_chunk.clone(), pad_b: long_chunk.clone(), pad_c: long_chunk, count: 99 }
+    let big_buf = std.bytes.Bytes.new()
+    datastar.patch_signals_typed<BigSignals>(mut big_buf, big)
+    let big_wire = big_buf.into_str_lossy()
+    assert big_wire.contains("\"count\":99")
+    assert datastar.signals_from<BigSignals>(big).contains("&quot;count&quot;:99")
+    assert datastar.signals_if_missing_from<SignalProbe>(probe).contains("data-signals__ifmissing=\"")
+    assert datastar.patch_signals_typed_event<SignalProbe>(probe).to_str() == small_wire
+
+    // 4. esc_html / esc_attr_val / escape_js_single across short (<16), medium (<=1024), and long (>1024) + UTF-8
+    assert datastar.esc_html("a<b&'é") == "a&lt;b&amp;&#39;é"
+    assert datastar.esc_attr_val("a\"<b>&é") == "a&quot;&lt;b&gt;&amp;é"
+    assert datastar.escape_js_single("a'\\b\n") == "a\\'\\\\b\\n"
+    let long_html = std.bytes.Bytes.with_capacity(1300u64)
+    let long_js = std.bytes.Bytes.with_capacity(1300u64)
+    for _ in 0..40 {
+        long_html.push_str("ação café <tag> & \"q\" 's' ")
+        long_js.push_str("ação 'x' \\ path\nnext line ")
+    }
+    let lh = long_html.into_str_lossy()
+    let lj = long_js.into_str_lossy()
+    assert datastar.esc_html(lh).contains("ação café &lt;tag&gt; &amp; &quot;q&quot; &#39;s&#39;")
+    assert datastar.esc_attr_val(lh).contains("&quot;q&quot;")
+    assert datastar.escape_js_single(lj).contains("ação \\'x\\' \\\\ path\\n")
+
+    // 5. ElementsFrame.push_escaped matches patch_elements_str for medium (SpareWriter), multiline, and >1024 chunks
+    let medium_cell = "ação café <x> & \"y\" 'z'"
+    let fbuf = std.bytes.Bytes.new()
+    let f = datastar.begin_patch_elements(mut fbuf, selector: "#esc", mode: .Inner)
+    f.push_escaped(mut fbuf, medium_cell)
+    f.push_escaped(mut fbuf, "\r\n")
+    f.push_escaped(mut fbuf, lh)
+    f.finish(mut fbuf)
+    let expected_esc = datastar.patch_elements_str(
+        "${datastar.esc_html(medium_cell)}\r\n${datastar.esc_html(lh)}",
+        selector: "#esc",
+        mode: .Inner,
+    )
+    assert fbuf.into_str_lossy() == expected_esc
+
+    // 6. url_decode / query_param edge cases
+    assert datastar.url_decode("plain-text") == "plain-text"
+    assert datastar.url_decode("a+b%20c%C3%A9%ZZ%") == "a b cé%ZZ%"
+    assert datastar.query_param(b"k=hello+world%21&other=1", "k") is .Some("hello world!")
+
+    // 7. SignalName.parse zero-alloc edge cases
+    assert datastar.SignalName.parse("  $$foo._bar2.baz  ")?.as_str() == "$$foo._bar2.baz"
+    let s1: Option<datastar.SignalName> = try { datastar.SignalName.parse(".a")? }
+    let s2: Option<datastar.SignalName> = try { datastar.SignalName.parse("a.")? }
+    let s3: Option<datastar.SignalName> = try { datastar.SignalName.parse("a..b")? }
+    let s4: Option<datastar.SignalName> = try { datastar.SignalName.parse("a.1b")? }
+    let s5: Option<datastar.SignalName> = try { datastar.SignalName.parse("a.b-c")? }
+    assert s1 is .None && s2 is .None && s3 is .None && s4 is .None && s5 is .None
 }

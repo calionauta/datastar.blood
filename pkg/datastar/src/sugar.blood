@@ -41,15 +41,65 @@ pub fn script_headers() -> Vec<(str, str)> {
     ]
 }
 
-/// Escape `&`, `<`, `>`, `"`, and `'` (`&#39;`) for safe HTML text interpolation.
-/// Returns the input untouched when no byte requires escaping.
-pub fn esc_html(s: str) -> str {
-    let bytes: [u8] = s
+@inline
+@overflow(wrap)
+priv fn find_html_esc_fast(d: [u8], from: u64, to: u64) -> u64 {
+    if to - from < 16u64 {
+        let i = from
+        while i < to {
+            let b = d[i]
+            if b <= '>' && (b == '&' || b == '<' || b == '>' || b == '"' || b == '\'') { return i }
+            i += 1u64
+        }
+        return to
+    }
+    std.bytes.find_stop_nibble(d, from, to, HTML_ESC_LO, HTML_ESC_HI)
+}
+
+@inline
+@overflow(wrap)
+priv fn find_js_esc_fast(d: [u8], from: u64, to: u64) -> u64 {
+    if to - from < 16u64 {
+        let i = from
+        while i < to {
+            let b = d[i]
+            if b == '\\' || b == '\'' || b == '\n' || b == '\r' { return i }
+            i += 1u64
+        }
+        return to
+    }
+    std.bytes.find_stop_nibble(d, from, to, JS_ESC_LO, JS_ESC_HI)
+}
+
+@inline
+@overflow(wrap)
+priv fn find_js_script_esc_fast(d: [u8], from: u64, to: u64) -> u64 {
+    if to - from < 16u64 {
+        let i = from
+        while i < to {
+            let b = d[i]
+            if b == '\\' || b == '\'' || b == '\n' || b == '\r' || b == '<' { return i }
+            i += 1u64
+        }
+        return to
+    }
+    std.bytes.find_stop_nibble(d, from, to, JS_SCRIPT_ESC_LO, JS_SCRIPT_ESC_HI)
+}
+
+@cold
+priv fn esc_html_from(bytes: [u8], hit: u64) -> str {
     let n = bytes.len()
-    let i = std.bytes.find_stop_nibble(bytes, 0u64, n, HTML_ESC_LO, HTML_ESC_HI)
-    if i == n { return s.clone() }
-    let out = std.bytes.Bytes.new()
-    let span: u64 = 0
+    if n <= 1024u64 {
+        let out = std.bytes.Bytes.new()
+        let max_add = hit + (n - hit) * 6u64
+        let _ = out.write_spare(max_add, { mut w =>
+            push_esc_html_spare(mut w, bytes, 0u64, hit, n)
+        })
+        return out.into_str_lossy()
+    }
+    let out = std.bytes.Bytes.with_capacity(n + 32u64)
+    let span: u64 = 0u64
+    let i = hit
     while i < n {
         if i > span { out.push_bytes(bytes[span..i]) }
         match bytes[i] {
@@ -59,11 +109,22 @@ pub fn esc_html(s: str) -> str {
             '"' => out.push_str("&quot;")
             _ => out.push_str("&#39;")
         }
-        span = i + 1
-        i = std.bytes.find_stop_nibble(bytes, span, n, HTML_ESC_LO, HTML_ESC_HI)
+        span = i + 1u64
+        i = find_html_esc_fast(bytes, span, n)
     }
     if n > span { out.push_bytes(bytes[span..n]) }
     out.into_str_lossy()
+}
+
+/// Escape `&`, `<`, `>`, `"`, and `'` (`&#39;`) for safe HTML text interpolation.
+/// Returns the input untouched when no byte requires escaping.
+@inline
+pub fn esc_html(s: str) -> str {
+    let bytes: [u8] = s
+    let n = bytes.len()
+    let hit = find_html_esc_fast(bytes, 0u64, n)
+    if hit == n { return s.clone() }
+    esc_html_from(bytes, hit)
 }
 
 /// Returns true iff `path` is a safe same-origin relative path (single leading `/`,
@@ -77,14 +138,37 @@ pub fn is_local_path(path: str) -> bool {
     true
 }
 
-/// Escape `\`, `'`, `\n`, and `\r` for a single-quoted JavaScript string literal.
-pub fn escape_js_single(s: str) -> str {
-    let bytes: [u8] = s
+@overflow(wrap)
+priv fn push_js_single_spare(mut w: std.bytes.SpareWriter, bytes: [u8], first_hit: u64, n: u64) {
+    if first_hit > 0u64 { w.push_bytes(bytes[0u64..first_hit]) }
+    let i = first_hit
+    while i < n {
+        let b = bytes[i]
+        match b {
+            '\\' => w.push_bytes(b"\\\\")
+            '\'' => w.push_bytes(b"\\'")
+            '\n' => w.push_bytes(b"\\n")
+            '\r' => w.push_bytes(b"\\r")
+            _ => w.push(b)
+        }
+        i += 1u64
+    }
+}
+
+@cold
+priv fn escape_js_single_from(bytes: [u8], hit: u64) -> str {
     let n = bytes.len()
-    let i = std.bytes.find_stop_nibble(bytes, 0u64, n, JS_ESC_LO, JS_ESC_HI)
-    if i == n { return s.clone() }
-    let b = std.bytes.Bytes.new()
-    let span: u64 = 0
+    if n <= 1024u64 {
+        let b = std.bytes.Bytes.new()
+        let max_add = hit + (n - hit) * 2u64
+        let _ = b.write_spare(max_add, { mut w =>
+            push_js_single_spare(mut w, bytes, hit, n)
+        })
+        return b.into_str_lossy()
+    }
+    let b = std.bytes.Bytes.with_capacity(n + 32u64)
+    let span: u64 = 0u64
+    let i = hit
     while i < n {
         if i > span { b.push_bytes(bytes[span..i]) }
         match bytes[i] {
@@ -93,11 +177,21 @@ pub fn escape_js_single(s: str) -> str {
             '\n' => b.push_str("\\n")
             _ => b.push_str("\\r")
         }
-        span = i + 1
-        i = std.bytes.find_stop_nibble(bytes, span, n, JS_ESC_LO, JS_ESC_HI)
+        span = i + 1u64
+        i = find_js_esc_fast(bytes, span, n)
     }
     if n > span { b.push_bytes(bytes[span..n]) }
     b.into_str_lossy()
+}
+
+/// Escape `\`, `'`, `\n`, and `\r` for a single-quoted JavaScript string literal.
+@inline
+pub fn escape_js_single(s: str) -> str {
+    let bytes: [u8] = s
+    let n = bytes.len()
+    let hit = find_js_esc_fast(bytes, 0u64, n)
+    if hit == n { return s.clone() }
+    escape_js_single_from(bytes, hit)
 }
 
 priv fn push_bool_bytes(mut buf: std.bytes.Bytes, v: bool) {
@@ -107,7 +201,7 @@ priv fn push_bool_bytes(mut buf: std.bytes.Bytes, v: bool) {
 priv fn push_js_single_in_script_into(mut buf: std.bytes.Bytes, bytes: [u8]) {
     let n = bytes.len()
     let span: u64 = 0
-    let i = std.bytes.find_stop_nibble(bytes, 0u64, n, JS_SCRIPT_ESC_LO, JS_SCRIPT_ESC_HI)
+    let i = find_js_script_esc_fast(bytes, 0u64, n)
     while i < n {
         let c = bytes[i]
         if c == '<' {
@@ -122,13 +216,13 @@ priv fn push_js_single_in_script_into(mut buf: std.bytes.Bytes, bytes: [u8]) {
             }
             span = i + 1
         }
-        i = std.bytes.find_stop_nibble(bytes, span, n, JS_SCRIPT_ESC_LO, JS_SCRIPT_ESC_HI)
+        i = find_js_script_esc_fast(bytes, span, n)
     }
     if n > span { buf.push_bytes(bytes[span..n]) }
 }
 
 priv fn push_auto_script_prefix(mut buf: std.bytes.Bytes, event_id: str, retry_ms: i64) {
-    push_sse_header(mut buf, "datastar-patch-elements", event_id, retry_ms)
+    push_sse_header_lit(mut buf, "event: datastar-patch-elements\n", event_id, retry_ms)
     buf.push_str("data: selector body\ndata: mode append\ndata: elements <script data-effect=\"el.remove()\">")
 }
 
@@ -199,7 +293,7 @@ pub fn console_error(mut buf: std.bytes.Bytes, msg: str) {
 pub fn dispatch_custom_event(
     mut buf: std.bytes.Bytes,
     event_name: str,
-    detail_json: str,
+    detail_json: [u8],
     options: DispatchCustomEventOptions = DispatchCustomEventOptions {},
 ) {
     push_auto_script_prefix(mut buf, options.event_id, options.retry_duration_ms)
@@ -219,7 +313,7 @@ pub fn dispatch_custom_event(
     buf.push_str(",composed:")
     push_bool_bytes(mut buf, options.composed)
     buf.push_str(",detail:")
-    let detail = if detail_json.trim().is_empty() { "{}" } else { detail_json }
+    let detail: [u8] = if is_ascii_ws_only(detail_json) { b"{}" } else { detail_json }
     let first = false
     push_script_body_framed_bytes(mut buf, true, mut first, detail)
     if has_sel {
@@ -246,9 +340,13 @@ pub fn csp_nonce_attr(nonce: str) -> str {
 
 /// Strict CSP nonce helper: rejects blank nonces that crash Datastar v1.0.5 with `NonceRequired`.
 pub fn try_csp_nonce_attr(nonce: str) -> str fails { DatastarError } {
-    let trimmed = nonce.trim()
-    if trimmed.is_empty() {
+    let trimmed = std.bytes.trim_ascii(nonce)
+    if trimmed.len() == 0u64 {
         fail DatastarError.empty_argument("try_csp_nonce_attr needs a non-empty CSP nonce")
     }
-    csp_nonce_attr(trimmed)
+    let b = std.bytes.Bytes.with_capacity(trimmed.len() + 24u64)
+    b.push_str("data-nonce=\"")
+    push_esc_attr_bytes(mut b, trimmed)
+    b.push_byte('"')
+    b.into_str_lossy()
 }

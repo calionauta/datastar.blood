@@ -1,7 +1,7 @@
 namespace datastar.bench
 
 // Micro-benchmarks for the request-path hot spots: JS bundle serving, precomputed ETag,
-// direct Builder writes (single & 100-item loop), immediate-mode ElementsFrame vs buffered,
+// direct Bytes writes (single & 100-item loop), immediate-mode ElementsFrame vs buffered,
 // structured SseEvent, execute_script, remove_signals, signals JSON validation, query_param,
 // and esc_html.
 
@@ -204,6 +204,48 @@ pub fn bench_table100_immediate_frame(mut b: std.perf.Bencher) -> u64 {
         f.finish(mut buf)
         let out = buf.into_vec()
         acc = acc.wrapping_add(out.len())
+    }
+    acc
+}
+
+pub fn bench_patch_signals_typed(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    while b.step() {
+        let buf = std.bytes.Bytes.new()
+        let sig = BenchSignals { count: 42, name: "blood", active: true }
+        datastar.patch_signals_typed<BenchSignals>(mut buf, sig)
+        let out = buf.into_vec()
+        acc = acc.wrapping_add(out.len())
+    }
+    acc
+}
+
+pub fn bench_signals_from(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    while b.step() {
+        let sig = BenchSignals { count: 42, name: "blood", active: true }
+        let s = datastar.signals_from<BenchSignals>(sig)
+        acc = acc.wrapping_add(std.text.len(s))
+    }
+    acc
+}
+
+pub fn bench_try_patch_elements_4kb(mut b: std.perf.Bencher) -> u64 {
+    let html_buf = std.bytes.Bytes.with_capacity(4200u64)
+    html_buf.push_str("<div id=\"big\">")
+    for _ in 0..100 {
+        html_buf.push_str("<p>Paragraph content with sample text.</p>")
+    }
+    html_buf.push_str("</div>")
+    let html = html_buf.into_str_lossy()
+    let acc: u64 = 0
+    while b.step() {
+        let buf = std.bytes.Bytes.new()
+        let ok = try { datastar.try_patch_elements(mut buf, html)?; true } catch { _ => false }
+        if ok {
+            let out = buf.into_vec()
+            acc = acc.wrapping_add(out.len())
+        }
     }
     acc
 }

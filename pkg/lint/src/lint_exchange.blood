@@ -76,20 +76,19 @@ priv fn parse_sse_blocks(sse_body: str) -> Vec<SseEventBlock> {
 }
 
 priv fn join_lines(lines: Vec<str>) -> str {
-    let b = std.text.Builder.new()
+    let b = std.bytes.Bytes.new()
     for i in 0..lines.len() {
         if i > 0 { b.push_byte('\n') }
         b.push_str(lines[i])
     }
-    b.finish()
+    b.into_str_lossy()
 }
 
 /// Pure-Blood extractor returning top-level keys of a JSON object string.
 // bandage-ignore-next-line high-complexity -- linear JSON scanner shares index and nesting state
 priv fn top_level_json_keys(json: str) -> Vec<str> {
     let keys: Vec<str> = []
-    let raw = std.bytes.of_str(json)
-    let bytes = raw.view_of()
+    let bytes: [u8] = json
     let n = bytes.len()
     let i: u64 = 0
     let depth: i64 = 0
@@ -139,9 +138,7 @@ priv fn top_level_json_keys(json: str) -> Vec<str> {
                 }
             }
             if depth == 1 && expect_key {
-                let tb = std.text.Builder.new()
-                if i > ks { tb.push_utf8_lossy(bytes[ks..i]) }
-                keys.push(tb.finish())
+                keys.push(if i > ks { std.text.from_utf8_lossy(bytes[ks..i]) } else { "" })
                 expect_key = false
             }
             if i < n { i += 1 }
@@ -156,11 +153,9 @@ priv fn top_level_json_keys(json: str) -> Vec<str> {
 priv fn extract_selector_ids(sel: str) -> Vec<str> {
     let out: Vec<str> = []
     for part in sel.split(",") {
-        let t = part.trim()
-        if t.starts_with("#") {
-            let rest = t[1..t.len()].clone()
-            let rb = std.bytes.of_str(rest)
-            let rv = rb.view_of()
+        let t = std.bytes.trim_ascii(part)
+        if t.len() > 0u64 && t[0] == '#' {
+            let rv = t[1..t.len()]
             let j: u64 = 0
             while j < rv.len() {
                 let c = rv[j]
@@ -170,9 +165,7 @@ priv fn extract_selector_ids(sel: str) -> Vec<str> {
                 j += 1
             }
             if j > 0 {
-                let tb = std.text.Builder.new()
-                tb.push_utf8_lossy(rv[0..j])
-                out.push(tb.finish())
+                out.push(std.text.from_utf8_lossy(rv[0..j]))
             }
         }
     }

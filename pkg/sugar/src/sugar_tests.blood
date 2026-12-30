@@ -57,12 +57,15 @@ test "sugar helpers fail fast on invalid arguments" {
 
 test "plain HTML using all sugar helpers is lint-clean under strict_pro" {
     let state = CounterState { count: 0, page: "/" }
-    let refs = CounterState.Signals.of(state)
+    let refs = CounterState.Signals.new()
+    let refs_of = CounterState.Signals.of(state)
+    assert refs.count.as_str() == refs_of.count.as_str()
+    assert refs.page.ref_expr() == refs_of.page.ref_expr()
     let pc = datastar.sugar.clipboard(refs.count.ref_expr())?
     let fv = datastar.sugar.fit(refs.count.ref_expr(), 0, 10, 0, 100)?
     let num = datastar.sugar.intl_number(refs.count.ref_expr(), "en-US", "{}")?
 
-    let b = std.text.Builder.new()
+    let b = std.bytes.Bytes.new()
     b.push_str("<div id=\"app\" ${datastar.signals_from(state)} ")
     b.push_str("${datastar.sugar.persist_signal(refs.count, "counter")?} ")
     b.push_str("${datastar.sugar.query_string_signal(refs.count, "count")?} ")
@@ -81,5 +84,5 @@ test "plain HTML using all sugar helpers is lint-clean under strict_pro" {
     b.push_str("</div>")
 
     let cfg = datastar.lint.LintConfig { strict_pro: true }
-    datastar.lint.assert_clean(datastar.lint.lint_html(b.finish(), cfg))?
+    datastar.lint.assert_clean(datastar.lint.lint_html(b.into_str_lossy(), cfg))?
 }
