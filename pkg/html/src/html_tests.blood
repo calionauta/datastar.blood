@@ -51,17 +51,37 @@ test "actions escape single-quote JS breakouts and block unsafe URL schemes and 
     assert js.starts_with("@get('/api/sessions/s1\\');alert(4);//')")
     datastar.lint.assert_clean(datastar.lint.lint_html(rendered, datastar.lint.LintConfig {}))?
 
-    // Infallible actions fail closed to void 0 on unsafe schemes / blank URLs / invalid options
+    // Infallible actions fail closed to void 0 on unsafe schemes / protocol-relative / blank URLs / invalid options
     assert datastar.html.get("javascript:alert(1)").as_str() == "void 0"
     assert datastar.html.post("vbscript:msgbox(1)").as_str() == "void 0"
     assert datastar.html.get("data:text/html,<script>alert(1)</script>").as_str() == "void 0"
+    assert datastar.html.get("//evil.com/steal").as_str() == "void 0"
+    assert datastar.html.post("/\\evil.com/steal").as_str() == "void 0"
+    assert datastar.html.get("\\evil.com/steal").as_str() == "void 0"
+    assert datastar.html.get("mailto:user@example.com").as_str() == "void 0"
+    assert datastar.html.post("MAILTO:user@example.com").as_str() == "void 0"
+    assert datastar.html.get("tel:+15551234").as_str() == "void 0"
+    assert datastar.html.post("Tel:+15551234").as_str() == "void 0"
     assert datastar.html.get("   ").as_str() == "void 0"
     assert datastar.html.post("/ok", content_type: "xml").as_str() == "void 0"
     assert datastar.html.get("/ok", request_cancellation: "invalid").as_str() == "void 0"
     assert datastar.html.get("/ok", filter_signals_include: "a/b").as_str() == "void 0"
 
+    // Valid local, relative, and http(s) URLs remain accepted
+    assert datastar.html.get("/api/items").as_str() == "@get('/api/items')"
+    assert datastar.html.get("/a?x=1").as_str() == "@get('/a?x=1')"
+    assert datastar.html.get("items/1").as_str() == "@get('items/1')"
+    assert datastar.html.get("?tab=2").as_str() == "@get('?tab=2')"
+    assert datastar.html.get("http://127.0.0.1:8080/ok").as_str() == "@get('http://127.0.0.1:8080/ok')"
+    assert datastar.html.post("https://example.com/ok").as_str() == "@post('https://example.com/ok')"
+
     // Strict try_* twins fail loudly with DatastarError
     assert (try { datastar.html.try_get("javascript:alert(1)")? }) is .Err(_)
+    assert (try { datastar.html.try_get("//evil.com/steal")? }) is .Err(_)
+    assert (try { datastar.html.try_post("/\\evil.com/steal")? }) is .Err(_)
+    assert (try { datastar.html.try_get("\\evil.com/steal")? }) is .Err(_)
+    assert (try { datastar.html.try_get("mailto:user@example.com")? }) is .Err(_)
+    assert (try { datastar.html.try_post("tel:+15551234")? }) is .Err(_)
     assert (try { datastar.html.try_post("")? }) is .Err(_)
     assert (try { datastar.html.try_put("/ok", content_type: "xml")? }) is .Err(_)
     assert (try { datastar.html.try_patch("/ok", filter_signals_exclude: "bad\nregex")? }) is .Err(_)

@@ -5,7 +5,7 @@ Optional test-time linter for Datastar v1 HTML markup and SSE payloads (`deps: [
 ## Installation (`test_deps`)
 
 ```sh
-blood pkg add github:calionauta/datastar.blood@v0.13.0 --name datastar.lint --path pkg/lint --test
+blood pkg add github:calionauta/datastar.blood@v0.13.1 --name datastar.lint --path pkg/lint --test
 blood pkg lock
 ```
 
@@ -15,7 +15,7 @@ Or in `package.blood`:
 test_deps: [
     Dep {
         name: "datastar.lint"
-        source: .Git { url: "https://github.com/calionauta/datastar.blood.git", tag: "v0.13.0", path: "pkg/lint" }
+        source: .Git { url: "https://github.com/calionauta/datastar.blood.git", tag: "v0.13.1", path: "pkg/lint" }
         caps: []
     }
 ]

@@ -14,6 +14,17 @@ priv fn validate_action_url(url: str) -> str fails { datastar.DatastarError } {
     if trimmed.is_empty() {
         fail datastar.DatastarError.empty_argument("Datastar action URL must not be empty")
     }
+    if trimmed.starts_with("//") || trimmed.starts_with("/\\") || trimmed.starts_with("\\") {
+        fail datastar.DatastarError.invalid_redirect(
+            "protocol-relative Datastar action URL '$trimmed' is not allowed",
+        )
+    }
+    let low = trimmed.lower()
+    if low.starts_with("mailto:") || low.starts_with("tel:") {
+        fail datastar.DatastarError.invalid_redirect(
+            "non-HTTP Datastar action URL scheme in '$trimmed'",
+        )
+    }
     match (try html.Url.parse(trimmed)) {
         .Ok(_) => trimmed.clone()
         .Err(_) => fail datastar.DatastarError.invalid_redirect(
