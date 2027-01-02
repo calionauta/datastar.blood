@@ -7,7 +7,7 @@ Write plain HTML in loops directly into a `std.bytes.Bytes` buffer (matching Blo
 ## Installation
 
 ```sh
-blood pkg add github:calionauta/datastar.blood@v0.12.1 --name datastar --path pkg/datastar
+blood pkg add github:calionauta/datastar.blood@v0.13.0 --name datastar --path pkg/datastar
 blood pkg lock
 ```
 
@@ -16,7 +16,7 @@ Or in `package.blood`:
 ```blood
 Dep {
     name: "datastar"
-    source: .Git { url: "https://github.com/calionauta/datastar.blood.git", tag: "v0.12.1", path: "pkg/datastar" }
+    source: .Git { url: "https://github.com/calionauta/datastar.blood.git", tag: "v0.13.0", path: "pkg/datastar" }
     caps: []
 }
 ```

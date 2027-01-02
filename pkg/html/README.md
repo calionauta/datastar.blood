@@ -9,7 +9,7 @@ Blood's `pkg/html` (`html.strict"""..."""?`) intentionally classifies `data-on:*
 ## Installation
 
 ```sh
-blood pkg add github:calionauta/datastar.blood@<tag-or-rev> --name datastar.html --path pkg/html
+blood pkg add github:calionauta/datastar.blood@v0.13.0 --name datastar.html --path pkg/html
 blood pkg lock
 ```
 
