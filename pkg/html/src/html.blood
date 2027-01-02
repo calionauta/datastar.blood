@@ -1,0 +1,266 @@
+namespace datastar.html
+
+/// Optional Datastar v1 fetch action options serialized into `{...}`.
+pub struct ActionOptions {
+    pub content_type: str = "",
+    pub filter_signals_include: str = "",
+    pub filter_signals_exclude: str = "",
+    pub open_when_hidden: bool = false,
+    pub request_cancellation: str = "",
+}
+
+priv fn validate_action_url(url: str) -> str fails { datastar.DatastarError } {
+    let trimmed = url.trim()
+    if trimmed.is_empty() {
+        fail datastar.DatastarError.empty_argument("Datastar action URL must not be empty")
+    }
+    match (try html.Url.parse(trimmed)) {
+        .Ok(_) => trimmed.clone()
+        .Err(_) => fail datastar.DatastarError.invalid_redirect(
+            "unsafe or malformed Datastar action URL '$trimmed'",
+        )
+    }
+}
+
+priv fn validate_js_regex_body(body: str, field_name: str) -> str fails { datastar.DatastarError } {
+    let bytes: [u8] = body
+    let escaped = false
+    for b in bytes {
+        if b == '\n' || b == '\r' || b == 0u8 {
+            fail datastar.DatastarError.invalid_attribute(
+                "$field_name regex must not contain newlines or NUL bytes",
+            )
+        }
+        if escaped {
+            escaped = false
+        } else if b == '\\' {
+            escaped = true
+        } else if b == '/' {
+            fail datastar.DatastarError.invalid_attribute(
+                "$field_name regex contains an unescaped '/'",
+            )
+        }
+    }
+    if escaped {
+        fail datastar.DatastarError.invalid_attribute(
+            "$field_name regex ends with a trailing backslash",
+        )
+    }
+    body.clone()
+}
+
+priv fn push_opt_sep(mut out: std.text.Builder, has_any: bool) -> bool {
+    if has_any {
+        out.push_str(", ")
+    }
+    true
+}
+
+priv fn push_filter_signals(
+    mut out: std.text.Builder,
+    inc: str,
+    exc: str,
+    has_any: bool,
+) -> bool fails { datastar.DatastarError } {
+    if inc.is_empty() && exc.is_empty() {
+        return has_any
+    }
+    let next = push_opt_sep(mut out, has_any)
+    out.push_str("filterSignals: {")
+    let inner = false
+    if !inc.is_empty() {
+        let ok_inc = validate_js_regex_body(inc, "filter_signals_include")?
+        out.push_str("include: /$ok_inc/")
+        inner = true
+    }
+    if !exc.is_empty() {
+        let ok_exc = validate_js_regex_body(exc, "filter_signals_exclude")?
+        if inner { out.push_str(", ") }
+        out.push_str("exclude: /$ok_exc/")
+    }
+    out.push_str("}")
+    next
+}
+
+priv fn format_action_options(options: ActionOptions) -> str fails { datastar.DatastarError } {
+    let out = std.text.Builder.new()
+    let has_any = false
+    let ct = options.content_type.trim()
+    if !ct.is_empty() {
+        if ct != "form" && ct != "json" {
+            fail datastar.DatastarError.invalid_attribute(
+                "content_type must be 'form' or 'json', got '$ct'",
+            )
+        }
+        has_any = push_opt_sep(mut out, has_any)
+        out.push_str("contentType: '$ct'")
+    }
+    has_any = push_filter_signals(
+        mut out,
+        options.filter_signals_include.trim(),
+        options.filter_signals_exclude.trim(),
+        has_any,
+    )?
+    if options.open_when_hidden {
+        has_any = push_opt_sep(mut out, has_any)
+        out.push_str("openWhenHidden: true")
+    }
+    let rc = options.request_cancellation.trim()
+    if !rc.is_empty() {
+        if rc != "auto" && rc != "cleanup" && rc != "disabled" {
+            fail datastar.DatastarError.invalid_attribute(
+                "request_cancellation must be 'auto', 'cleanup', or 'disabled', got '$rc'",
+            )
+        }
+        has_any = push_opt_sep(mut out, has_any)
+        out.push_str("requestCancellation: '$rc'")
+    }
+    if !has_any { "" } else { out.finish() }
+}
+
+priv fn build_action_js(
+    verb: str,
+    url: str,
+    options: ActionOptions,
+) -> html.Js fails { datastar.DatastarError } {
+    let safe_url = validate_action_url(url)?
+    let esc_url = datastar.escape_js_single(safe_url)
+    let opts_js = format_action_options(options)?
+    if opts_js.is_empty() {
+        html.Js.raw_trusted("@$verb('$esc_url')")
+    } else {
+        html.Js.raw_trusted("@$verb('$esc_url', {$opts_js})")
+    }
+}
+
+priv fn action_or_void(verb: str, url: str, options: ActionOptions) -> html.Js {
+    match (try build_action_js(verb, url, options)) {
+        .Ok(js) => move js
+        .Err(_) => html.Js.raw_trusted("void 0")
+    }
+}
+
+/// Build a sealed `html.Js` expression for `@get('...')`, failing closed to `void 0` on unsafe input.
+pub fn get(url: str, options: ActionOptions = ActionOptions {}) -> html.Js {
+    action_or_void("get", url, options)
+}
+
+/// Build a sealed `html.Js` expression for `@post('...')`, failing closed to `void 0` on unsafe input.
+pub fn post(url: str, options: ActionOptions = ActionOptions {}) -> html.Js {
+    action_or_void("post", url, options)
+}
+
+/// Build a sealed `html.Js` expression for `@put('...')`, failing closed to `void 0` on unsafe input.
+pub fn put(url: str, options: ActionOptions = ActionOptions {}) -> html.Js {
+    action_or_void("put", url, options)
+}
+
+/// Build a sealed `html.Js` expression for `@patch('...')`, failing closed to `void 0` on unsafe input.
+pub fn patch(url: str, options: ActionOptions = ActionOptions {}) -> html.Js {
+    action_or_void("patch", url, options)
+}
+
+/// Build a sealed `html.Js` expression for `@delete('...')`, failing closed to `void 0` on unsafe input.
+pub fn delete(url: str, options: ActionOptions = ActionOptions {}) -> html.Js {
+    action_or_void("delete", url, options)
+}
+
+/// Strict twin of `get`: fails with `DatastarError` on empty/unsafe URLs or invalid options.
+pub fn try_get(url: str, options: ActionOptions = ActionOptions {}) -> html.Js fails { datastar.DatastarError } {
+    build_action_js("get", url, options)?
+}
+
+/// Strict twin of `post`: fails with `DatastarError` on empty/unsafe URLs or invalid options.
+pub fn try_post(url: str, options: ActionOptions = ActionOptions {}) -> html.Js fails { datastar.DatastarError } {
+    build_action_js("post", url, options)?
+}
+
+/// Strict twin of `put`: fails with `DatastarError` on empty/unsafe URLs or invalid options.
+pub fn try_put(url: str, options: ActionOptions = ActionOptions {}) -> html.Js fails { datastar.DatastarError } {
+    build_action_js("put", url, options)?
+}
+
+/// Strict twin of `patch`: fails with `DatastarError` on empty/unsafe URLs or invalid options.
+pub fn try_patch(url: str, options: ActionOptions = ActionOptions {}) -> html.Js fails { datastar.DatastarError } {
+    build_action_js("patch", url, options)?
+}
+
+/// Strict twin of `delete`: fails with `DatastarError` on empty/unsafe URLs or invalid options.
+pub fn try_delete(url: str, options: ActionOptions = ActionOptions {}) -> html.Js fails { datastar.DatastarError } {
+    build_action_js("delete", url, options)?
+}
+
+/// Build a sealed `html.Js` expression assigning a JS-escaped string literal to `sig`.
+pub fn set_signal_str(sig: datastar.SignalName, value: str) -> html.Js {
+    let ref_e = sig.ref_expr()
+    let esc_v = datastar.escape_js_single(value)
+    html.Js.raw_trusted("$ref_e = '$esc_v'")
+}
+
+/// Build a sealed `html.Js` expression toggling `sig` between `value` and `''`.
+pub fn toggle_signal_str(sig: datastar.SignalName, value: str) -> html.Js {
+    let ref_e = sig.ref_expr()
+    let esc_v = datastar.escape_js_single(value)
+    html.Js.raw_trusted("$ref_e = $ref_e === '$esc_v' ? '' : '$esc_v'")
+}
+
+/// Build a sealed `html.Js` expression assigning a raw JS RHS expression to `sig`.
+/// Fails closed to `void 0` when `js_rhs` is blank.
+pub fn set_signal_expr(sig: datastar.SignalName, js_rhs: str) -> html.Js {
+    let rhs = js_rhs.trim()
+    if rhs.is_empty() {
+        return html.Js.raw_trusted("void 0")
+    }
+    let ref_e = sig.ref_expr()
+    html.Js.raw_trusted("$ref_e = $rhs")
+}
+
+/// Parse `name` as a `SignalName` and build `$name = '<escaped>'`.
+pub fn try_set_signal_str(name: str, value: str) -> html.Js fails { datastar.DatastarError } {
+    let sig = datastar.SignalName.parse(name)?
+    set_signal_str(sig, value)
+}
+
+/// Parse `name` as a `SignalName` and build `$name = $name === '<escaped>' ? '' : '<escaped>'`.
+pub fn try_toggle_signal_str(name: str, value: str) -> html.Js fails { datastar.DatastarError } {
+    let sig = datastar.SignalName.parse(name)?
+    toggle_signal_str(sig, value)
+}
+
+/// Parse `name` as a `SignalName` and build `$name = <js_rhs>`.
+pub fn try_set_signal_expr(name: str, js_rhs: str) -> html.Js fails { datastar.DatastarError } {
+    let sig = datastar.SignalName.parse(name)?
+    let rhs = js_rhs.trim()
+    if rhs.is_empty() {
+        fail datastar.DatastarError.empty_argument("signal assignment expression must not be empty")
+    }
+    let ref_e = sig.ref_expr()
+    html.Js.raw_trusted("$ref_e = $rhs")
+}
+
+/// Write a `datastar-patch-elements` SSE block for a sealed `html.Html` directly into `buf`.
+pub fn patch_elements(
+    mut buf: std.bytes.Bytes,
+    fragment: html.Html,
+    options: datastar.PatchElementsOptions = datastar.PatchElementsOptions {},
+) {
+    datastar.patch_elements(mut buf, fragment.as_str(), options)
+}
+
+/// Validate `options` and `fragment`, then write a `datastar-patch-elements` SSE block into `buf`.
+pub fn try_patch_elements(
+    mut buf: std.bytes.Bytes,
+    fragment: html.Html,
+    options: datastar.PatchElementsOptions = datastar.PatchElementsOptions {},
+) fails { datastar.DatastarError } {
+    datastar.try_patch_elements(mut buf, fragment.as_str(), options)?
+}
+
+/// Write a `datastar-patch-elements` SSE block directly from `html.Buffer` bytes without copying.
+pub fn patch_buffer(
+    mut buf: std.bytes.Bytes,
+    fragment: html.Buffer,
+    options: datastar.PatchElementsOptions = datastar.PatchElementsOptions {},
+) {
+    datastar.patch_elements(mut buf, fragment.as_bytes(), options)
+}

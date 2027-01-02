@@ -497,6 +497,216 @@ priv fn check_security_attr(
     }
 }
 
+priv fn is_action_ident_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '$'
+}
+
+priv fn is_action_ws(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+priv fn is_action_regex_prefix(last_sig: u8) -> bool {
+    last_sig == 0u8 || last_sig == '(' || last_sig == ',' || last_sig == ':'
+        || last_sig == '=' || last_sig == '!' || last_sig == '?' || last_sig == ';'
+        || last_sig == '{' || last_sig == '[' || last_sig == '&' || last_sig == '|'
+}
+
+priv fn match_verb_literal(bytes: [u8], start: u64, n: u64, verb: [u8]) -> Option<u64> {
+    let vlen = verb.len()
+    if start + vlen >= n { return .None }
+    for j in 0..vlen {
+        if bytes[start + j] != verb[j] { return .None }
+    }
+    if bytes[start + vlen] != '(' { return .None }
+    .Some(start + vlen + 1u64)
+}
+
+priv fn match_action_verb_at(bytes: [u8], pos: u64, n: u64) -> Option<u64> {
+    if bytes[pos] != '@' { return .None }
+    if pos > 0u64 && is_action_ident_byte(bytes[pos - 1u64]) { return .None }
+    let s = pos + 1u64
+    if match_verb_literal(bytes, s, n, b"get") is .Some(end_i) { return .Some(end_i) }
+    if match_verb_literal(bytes, s, n, b"post") is .Some(end_i) { return .Some(end_i) }
+    if match_verb_literal(bytes, s, n, b"put") is .Some(end_i) { return .Some(end_i) }
+    if match_verb_literal(bytes, s, n, b"patch") is .Some(end_i) { return .Some(end_i) }
+    match_verb_literal(bytes, s, n, b"delete")
+}
+
+priv fn skip_js_quoted(bytes: [u8], start: u64, n: u64, quote: u8) -> Option<u64> {
+    let i = start + 1u64
+    while i < n {
+        let b = bytes[i]
+        if b == '\\' {
+            if i + 1u64 >= n { return .None }
+            i += 2u64
+            continue
+        }
+        if b == quote { return .Some(i + 1u64) }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn skip_js_regex(bytes: [u8], start: u64, n: u64) -> Option<u64> {
+    let i = start + 1u64
+    let in_class = false
+    while i < n {
+        let b = bytes[i]
+        if b == '\n' || b == '\r' { return .None }
+        if b == '\\' {
+            if i + 1u64 >= n { return .None }
+            i += 2u64
+            continue
+        }
+        if b == '[' {
+            in_class = true
+        } else if b == ']' {
+            in_class = false
+        } else if b == '/' && !in_class {
+            return .Some(i + 1u64)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn check_action_first_arg(bytes: [u8], after_paren: u64, n: u64) -> Option<str> {
+    let i = after_paren
+    while i < n && is_action_ws(bytes[i]) { i += 1u64 }
+    if i >= n { return .Some("unclosed Datastar action call") }
+    let q = bytes[i]
+    if q != '\'' && q != '"' { return .None }
+    let .Some(end_q) = skip_js_quoted(bytes, i, n, q) else {
+        return .Some("unclosed URL string literal in Datastar action")
+    }
+    let url_raw = slice_str(bytes, i + 1u64, end_q - 1u64)
+    if extract_url_scheme(url_raw.trim()) is .Some(sc) {
+        if sc == "javascript" || sc == "vbscript" || sc == "data" {
+            return .Some("unsafe '$sc:' URL scheme inside Datastar action")
+        }
+    }
+    let k = end_q
+    while k < n && is_action_ws(bytes[k]) { k += 1u64 }
+    if k < n && bytes[k] != ',' && bytes[k] != ')' && bytes[k] != '+' {
+        return .Some("unexpected token after Datastar action URL string (possible quote breakout)")
+    }
+    .None
+}
+
+priv fn push_unsafe_action(tag: str, a: ParsedAttr, msg: str, mut findings: Vec<Finding>) {
+    findings.push(Finding.new_targeted(
+        "UNSAFE_ACTION_EXPR",
+        .Error,
+        a.line,
+        a.col,
+        datastar.ascii_lower(a.name),
+        "$msg on <$tag>",
+        "Build actions with datastar.html (html.Js) or escape URLs with datastar.escape_js_single",
+    ))
+}
+
+priv struct ActionScan {
+    i: u64,
+    paren_depth: i64,
+    last_sig: u8,
+    found_action: bool,
+    trap_msg: str,
+}
+
+priv fn step_action_slash(bytes: [u8], n: u64, mut st: ActionScan) -> bool {
+    if st.i + 1u64 < n && bytes[st.i + 1u64] == '/' {
+        st.trap_msg = "line comment '//' outside string in data-on action expression"
+        return false
+    }
+    if is_action_regex_prefix(st.last_sig) {
+        if skip_js_regex(bytes, st.i, n) is .Some(next_r) {
+            st.i = next_r
+            st.last_sig = '/'
+            return true
+        }
+    }
+    st.last_sig = '/'
+    st.i += 1u64
+    true
+}
+
+priv fn step_action_paren(b: u8, mut st: ActionScan) -> bool {
+    if b == '(' {
+        st.paren_depth += 1
+        st.last_sig = '('
+        st.i += 1u64
+        return true
+    }
+    st.paren_depth -= 1
+    if st.paren_depth < 0 {
+        st.trap_msg = "unbalanced ')' in data-on action expression"
+        return false
+    }
+    st.last_sig = ')'
+    st.i += 1u64
+    true
+}
+
+priv fn step_action_quote(bytes: [u8], n: u64, q: u8, mut st: ActionScan) -> bool {
+    let .Some(next_q) = skip_js_quoted(bytes, st.i, n, q) else {
+        st.trap_msg = "unclosed string quote in data-on action expression"
+        return false
+    }
+    st.i = next_q
+    st.last_sig = q
+    true
+}
+
+priv fn step_action_verb(bytes: [u8], n: u64, mut st: ActionScan) -> Option<Option<str>> {
+    let .Some(after_p) = match_action_verb_at(bytes, st.i, n) else { return .None }
+    st.found_action = true
+    if check_action_first_arg(bytes, after_p, n) is .Some(arg_err) {
+        return .Some(.Some(arg_err))
+    }
+    st.i = after_p
+    st.paren_depth += 1
+    st.last_sig = '('
+    .Some(.None)
+}
+
+priv fn finish_action_scan(st: ActionScan) -> Option<str> {
+    if !st.found_action { return .None }
+    if !st.trap_msg.is_empty() { return .Some(st.trap_msg.clone()) }
+    if st.paren_depth != 0 {
+        return .Some("unbalanced parentheses in data-on action expression")
+    }
+    .None
+}
+
+priv fn scan_action_expr(bytes: [u8]) -> Option<str> {
+    let n = bytes.len()
+    let st = ActionScan { i: 0u64, paren_depth: 0, last_sig: 0u8, found_action: false, trap_msg: "" }
+    while st.i < n {
+        let b = bytes[st.i]
+        if b == '\'' || b == '"' {
+            if !step_action_quote(bytes, n, b, mut st) { break }
+        } else if b == '/' {
+            if !step_action_slash(bytes, n, mut st) { break }
+        } else if step_action_verb(bytes, n, mut st) is .Some(err_opt) {
+            if err_opt is .Some(arg_err) { return .Some(arg_err) }
+        } else if b == '(' || b == ')' {
+            if !step_action_paren(b, mut st) { break }
+        } else {
+            if !is_action_ws(b) { st.last_sig = b }
+            st.i += 1u64
+        }
+    }
+    finish_action_scan(st)
+}
+
+priv fn check_action_expr_attr(tag: str, a: ParsedAttr, mut findings: Vec<Finding>) {
+    if !a.value.contains("@") { return }
+    let decoded = decode_attr_entities_ascii(a.value)
+    if scan_action_expr(decoded) is .Some(msg) {
+        push_unsafe_action(tag, a, msg, mut findings)
+    }
+}
+
 priv fn append_orphan_html_targets(
     refs: Vec<HtmlTargetRef>,
     ids: Vec<str>,
@@ -861,6 +1071,7 @@ priv fn scan_html(html: str, cfg: LintConfig, run_rules: bool) -> (Vec<Finding>,
                                     "Add '__window' (data-on:hashchange__window)",
                                 ))
                             }
+                            check_action_expr_attr(tag, a, mut findings)
                         }
                         // Bind checks
                         if base == "bind" {

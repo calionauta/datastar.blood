@@ -114,7 +114,7 @@ test "lint PRO_ATTR points to Datastar Pro and optional datastar.sugar without c
     assert help.contains("datastar.sugar")
     assert datastar.lint.code_help("nope").contains("known_codes")
     let codes = datastar.lint.known_codes()
-    assert codes.len() == 31
+    assert codes.len() == 32
     for c in codes {
         assert datastar.lint.is_known_code(c)
         assert datastar.lint.code_help(c).contains(c)
@@ -231,4 +231,50 @@ test "findings_to_json handles non-ASCII UTF-8 and control characters without tr
     assert json.contains("\\\"campo\\\"")
     let text = datastar.lint.format_findings(fs)
     assert text.contains("ação café — não existe")
+}
+
+test "UNSAFE_ACTION_EXPR catches unsafe schemes, quote breakouts, and line comments without false positives" {
+    let cfg = datastar.lint.LintConfig {}
+    let bad_js = "<button type=\"button\" data-on:click=\"@get('javascript:alert(1)')\">Bad</button>"
+    let bad_vbs = "<button type=\"button\" data-on:click=\"@post('vbscript:msgbox(1)')\">Bad</button>"
+    let bad_data = "<button type=\"button\" data-on:click=\"@get('data:text/html,&lt;script&gt;alert(1)&lt;/script&gt;')\">Bad</button>"
+    let bad_breakout = "<button type=\"button\" data-on:click=\"@get('/admin/sessions/s1&#39;);alert(4);//')\">Bad</button>"
+    let bad_comment = "<button type=\"button\" data-on:click=\"window.prep(); @post('/api/x'); alert(1)//\">Bad</button>"
+
+    let bad_samples: Vec<str> = [bad_js, bad_vbs, bad_data, bad_breakout.clone(), bad_comment]
+    for s in bad_samples {
+        let fs = datastar.lint.lint_html(s, cfg)
+        let hit = false
+        for f in fs {
+            if f.code == "UNSAFE_ACTION_EXPR" { hit = true }
+        }
+        assert hit
+    }
+
+    // Cannot be suppressed
+    let sup_cfg = datastar.lint.LintConfig {
+        allows: [
+            datastar.lint.LintAllow {
+                code: "UNSAFE_ACTION_EXPR",
+                reason: "trying to silence security rule",
+            },
+        ],
+    }
+    let sup_fs = datastar.lint.lint_html(bad_breakout, sup_cfg)
+    let blocked = false
+    for f in sup_fs {
+        if f.code == "SUPPRESS_BLOCKED" { blocked = true }
+    }
+    assert blocked
+
+    // Legitimate patterns must pass with zero findings
+    let good_concat = "<form method=\"get\" action=\"/dashboard\" data-on:submit__prevent=\"@get('/dashboard?tab=sessoes&amp;sort=' + encodeURIComponent(el.value))\"><button type=\"submit\">Go</button></form>"
+    let good_prefix = "<button type=\"button\" data-on:click=\"window.desdobraShowWaiting(); @post('/api/sessions/1/deal', {contentType: 'form'})\">Deal</button>"
+    let good_regex = "<a href=\"/runs\" data-on:click=\"evt.preventDefault(); window.__dbPush('/runs'); @get('/runs', {filterSignals:{include:/^$$/}})\">Runs</a>"
+    let good_escaped = "<button type=\"button\" data-on:click=\"@get('/api/sessions/s1\\');alert(4);//')\">Safe</button>"
+    let good_https = "<button type=\"button\" data-on:click=\"@get('https://example.com/status')\">Ext</button>"
+    let good_samples: Vec<str> = [good_concat, good_prefix, good_regex, good_escaped, good_https]
+    for s in good_samples {
+        datastar.lint.assert_clean(datastar.lint.lint_html(s, cfg))?
+    }
 }

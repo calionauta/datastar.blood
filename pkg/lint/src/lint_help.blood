@@ -33,6 +33,7 @@ pub fn known_codes() -> Vec<str> {
         "ALLOW_REDUNDANT_CORE",
         "UNSAFE_URL_ATTR",
         "UNSAFE_SRCDOC",
+        "UNSAFE_ACTION_EXPR",
         "ORPHAN_HTML_TARGET",
     ]
 }
@@ -100,6 +101,8 @@ pub fn code_help(code: str) -> str {
             "UNSAFE_URL_ATTR: a URL attribute (href, src, action, formaction, poster, cite, xlink:href) uses a dangerous scheme (javascript:, vbscript:, or non-image data:). Validate URLs with html.Url.parse / html.Url.parse_local (or datastar.is_local_path) or restrict data: strictly to image/* on <img>/<link>."
         "UNSAFE_SRCDOC" =>
             "UNSAFE_SRCDOC: srcdoc embeds raw HTML inside a frame and bypasses normal escaping. Remove srcdoc and serve escaped or isolated content from a dedicated route."
+        "UNSAFE_ACTION_EXPR" =>
+            "UNSAFE_ACTION_EXPR: a Datastar action (@get, @post, @put, @patch, @delete) inside data-on:* has a dangerous URL scheme (javascript:, vbscript:, data:), an unclosed/broken string literal, a line comment outside strings, or unbalanced parentheses. Use datastar.html (html.Js) or datastar.escape_js_single with a validated URL."
         "ORPHAN_HTML_TARGET" =>
             "ORPHAN_HTML_TARGET: a popovertarget or commandfor attribute in a full HTML document points to an id that does not exist in the document. Render the target element with a matching id or fix the target attribute."
         _ => "unknown diagnostic code '${code}'. Call datastar.lint.known_codes() for the exact list."
