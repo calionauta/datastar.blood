@@ -98,7 +98,8 @@ pub fn is_unsuppressible(code: str, config: LintConfig) -> bool {
         | "PATCH_SELECTOR_EMPTY"
         | "PATCH_ELEMENTS_NO_ID"
         | "UNSAFE_URL_ATTR"
-        | "UNSAFE_SRCDOC" => return true
+        | "UNSAFE_SRCDOC"
+        | "UNSAFE_ACTION_EXPR" => return true
         _ => ()
     }
     for f in config.forbidden_suppressions {

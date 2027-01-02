@@ -165,7 +165,8 @@ let compressed = brotli.compress_with(
 
 The core SDK (`pkg/datastar`) stays minimal (`2,443` lines of non-test/non-bundle/non-bench code, `147` top-level `pub` declarations). Optional tooling lives separately so production builds only compile what they use:
 
-- **[`pkg/lint`](pkg/lint/README.md) (`datastar.lint`)** — test-time HTML/SSE/cross-reference linter (31 rules, suppression policy, JSON + agent help). Add to `test_deps` with `--path pkg/lint --test` for zero production compile cost.
+- **[`pkg/lint`](pkg/lint/README.md) (`datastar.lint`)** — test-time HTML/SSE/cross-reference linter (32 rules, suppression policy, JSON + agent help). Add to `test_deps` with `--path pkg/lint --test` for zero production compile cost.
+- **[`pkg/html`](pkg/html/README.md) (`datastar.html`)** — optional bridge to Blood's official `html` package (`deps: [datastar, html]`, `caps: []`) providing sealed `html.Js` action/signal helpers for `html.strict"""..."""?` plus zero-copy `html.Html`/`html.Buffer` SSE writers.
 - **[`pkg/sugar`](pkg/sugar/README.md) (`datastar.sugar`)** — optional ADR "Sugar Extensions" emitting standard `data-init`/`data-effect`/Web API patterns for the MIT bundle. For first-class reactive attributes with full semantics, consider supporting Star Federation with [Datastar Pro](https://data-star.dev/pro).
 - **[`calionauta/web.blood`](https://github.com/calionauta/web.blood)** — zero-dep bridge package (`v0.3.2`) providing only `web.assets` (in-memory BLAKE3 `AssetManifest`, HTML/CSS asset rewriters, and standalone ETag matching). Use Blood's official `html` package (`source: .Blood`, `caps: []`) for escaping/URLs/templates, and `std.Redacted<T>` (or `std.crypto.Secret<T>`) for secrets.
 - **[`calionauta/live.blood`](https://github.com/calionauta/live.blood)** — Blood-to-Blood typed full-snapshot live state over SSE for `ui.web` Wasm clients (`js/live.js`).

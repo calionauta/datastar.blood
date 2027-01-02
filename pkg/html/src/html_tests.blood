@@ -1,0 +1,111 @@
+namespace datastar.html.tests
+
+fn extract_attr_value(markup: str, attr_name: str) -> Option<str> {
+    let needle = "$attr_name=\""
+    let start_opt: Option<u64> = try markup.find(needle)
+    let .Some(idx) = start_opt else { return .None }
+    let val_start = idx + needle.len()
+    let rest = markup[val_start..markup.len()]
+    let end_opt: Option<u64> = try rest.find("\"")
+    let .Some(rel_end) = end_opt else { return .None }
+    .Some(rest[0..rel_end].clone())
+}
+
+test "all HTTP action verbs emit sealed html.Js accepted by html.strict and datastar.lint" {
+    let g = datastar.html.get("/api/items")
+    let p = datastar.html.post("/api/items", content_type: "form")
+    let u = datastar.html.put("/api/items/1", content_type: "json")
+    let pa = datastar.html.patch("/api/items/1", open_when_hidden: true, request_cancellation: "disabled")
+    let d = datastar.html.delete("/api/items/1", filter_signals_include: "^$$", filter_signals_exclude: "^_")
+    let markup = html.strict"""
+        <div id="actions">
+            <button type="button" data-on:click="$g">G</button>
+            <form method="post" action="/api/items" data-on:submit__prevent="$p"><button type="submit">P</button></form>
+            <button type="button" data-on:click="$u">U</button>
+            <button type="button" data-on:click="$pa">Pa</button>
+            <button type="button" data-on:click="$d">D</button>
+        </div>
+    """?
+    let rendered = markup.as_str().to_owned()
+    assert rendered.contains("@get(&#39;/api/items&#39;)") || rendered.contains("@get('/api/items')")
+    let dec = html.decode_entities_in(rendered, .Attribute)
+    assert dec.contains("@get('/api/items')")
+    assert dec.contains("@post('/api/items', {contentType: 'form'})")
+    assert dec.contains("@put('/api/items/1', {contentType: 'json'})")
+    assert dec.contains("@patch('/api/items/1', {openWhenHidden: true, requestCancellation: 'disabled'})")
+    assert dec.contains("@delete('/api/items/1', {filterSignals: {include: /^$$/, exclude: /^_/}})")
+
+    let buf = std.bytes.Bytes.new()
+    datastar.html.patch_elements(mut buf, markup)
+    let sse = std.text.from_utf8_lossy(buf.view_of())
+    datastar.lint.assert_clean(datastar.lint.lint_exchange(rendered, sse, datastar.lint.LintConfig {}))?
+}
+
+test "actions escape single-quote JS breakouts and block unsafe URL schemes and bad options" {
+    let payload = "/api/sessions/s1');alert(4);//"
+    let markup = html.strict"<button type=\"button\" data-on:click=\"${datastar.html.get(payload)}\">Open</button>"?
+    let rendered = markup.as_str().to_owned()
+    let attr_raw = extract_attr_value(rendered, "data-on:click") ?? ""
+    let js = html.decode_entities_in(attr_raw, .Attribute)
+    assert js.contains("\\');alert(4);//")
+    assert js.starts_with("@get('/api/sessions/s1\\');alert(4);//')")
+    datastar.lint.assert_clean(datastar.lint.lint_html(rendered, datastar.lint.LintConfig {}))?
+
+    // Infallible actions fail closed to void 0 on unsafe schemes / blank URLs / invalid options
+    assert datastar.html.get("javascript:alert(1)").as_str() == "void 0"
+    assert datastar.html.post("vbscript:msgbox(1)").as_str() == "void 0"
+    assert datastar.html.get("data:text/html,<script>alert(1)</script>").as_str() == "void 0"
+    assert datastar.html.get("   ").as_str() == "void 0"
+    assert datastar.html.post("/ok", content_type: "xml").as_str() == "void 0"
+    assert datastar.html.get("/ok", request_cancellation: "invalid").as_str() == "void 0"
+    assert datastar.html.get("/ok", filter_signals_include: "a/b").as_str() == "void 0"
+
+    // Strict try_* twins fail loudly with DatastarError
+    assert (try { datastar.html.try_get("javascript:alert(1)")? }) is .Err(_)
+    assert (try { datastar.html.try_post("")? }) is .Err(_)
+    assert (try { datastar.html.try_put("/ok", content_type: "xml")? }) is .Err(_)
+    assert (try { datastar.html.try_patch("/ok", filter_signals_exclude: "bad\nregex")? }) is .Err(_)
+    assert (try { datastar.html.try_delete("/ok", request_cancellation: "nope")? }) is .Err(_)
+}
+
+test "signal expression helpers escape strings, validate SignalName, and reject blanks" {
+    let tab_sig = datastar.SignalName.parse("care_tab")?
+    assert datastar.html.set_signal_str(tab_sig, "a'b\\c").as_str() == "$$care_tab = 'a\\'b\\\\c'"
+    assert datastar.html.toggle_signal_str(tab_sig, "x'y").as_str() == "$$care_tab = $$care_tab === 'x\\'y' ? '' : 'x\\'y'"
+    assert datastar.html.set_signal_expr(tab_sig, "el.value").as_str() == "$$care_tab = el.value"
+    assert datastar.html.set_signal_expr(tab_sig, "   ").as_str() == "void 0"
+
+    assert datastar.html.try_set_signal_str("vault_tab", "sessoes")?.as_str() == "$$vault_tab = 'sessoes'"
+    assert datastar.html.try_toggle_signal_str("lamp", "warm")?.as_str() == "$$lamp = $$lamp === 'warm' ? '' : 'warm'"
+    assert datastar.html.try_set_signal_expr("vault_client", "el.value")?.as_str() == "$$vault_client = el.value"
+
+    assert (try { datastar.html.try_set_signal_str("bad name!", "x")? }) is .Err(_)
+    assert (try { datastar.html.try_toggle_signal_str("", "x")? }) is .Err(_)
+    assert (try { datastar.html.try_set_signal_expr("ok", "  ")? }) is .Err(_)
+}
+
+test "patch_elements, try_patch_elements, and patch_buffer stream sealed HTML straight into SSE" {
+    let frag = html.strict"<div id=\"box\"><span>ok &amp; safe</span></div>"?
+    let out1 = std.bytes.Bytes.new()
+    datastar.html.patch_elements(mut out1, frag)
+    let sse1 = out1.into_str_lossy()
+    assert sse1.contains("event: datastar-patch-elements\n")
+    assert sse1.contains("data: elements <div id=\"box\"><span>ok &amp; safe</span></div>\n")
+
+    let out2 = std.bytes.Bytes.new()
+    datastar.html.try_patch_elements(mut out2, html.strict"<div id=\"box2\">hi</div>"?)?
+    assert out2.into_str_lossy().contains("id=\"box2\"")
+
+    // Missing root id in Outer mode fails loudly in try_patch_elements
+    let no_id = html.strict"<div>no id</div>"?
+    let out_err = std.bytes.Bytes.new()
+    assert (try { datastar.html.try_patch_elements(mut out_err, no_id)? }) is .Err(_)
+
+    // html.Buffer zero-copy bridge
+    let hb = html.Buffer.new()
+    hb.element("div", [("id", "from-buf")], "hello")
+    let out3 = std.bytes.Bytes.new()
+    datastar.html.patch_buffer(mut out3, hb)
+    let sse3 = out3.into_str_lossy()
+    assert sse3.contains("data: elements <div id=\"from-buf\">hello</div>\n")
+}
